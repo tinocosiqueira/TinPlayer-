@@ -12,12 +12,21 @@ android {
     minSdkVersion 24
     versionCode 1
     versionName '0.1.0'
+    externalNativeBuild {
+      cmake { cppFlags '-std=c++17' }
+    }
+  }
+  buildFeatures { prefab true }
+  externalNativeBuild {
+    cmake { path 'src/main/cpp/CMakeLists.txt' }
   }
   compileOptions {
     targetCompatibility JavaVersion.VERSION_1_8
   }
 }
 
-repositories {
-  mavenCentral()
+repositories { mavenCentral() }
+
+dependencies {
+  implementation 'net.volcanomobile.fluidsynth-android:fluidsynth-android:2.4.6'
 }

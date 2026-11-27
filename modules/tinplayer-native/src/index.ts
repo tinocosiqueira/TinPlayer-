@@ -20,6 +20,9 @@ export type MidiMessage = {
 
 type NativeTinPlayerModule = {
   startAudio(): Promise<boolean>;
+  loadSoundFont(uri: string): Promise<{ id: number; path: string }>;
+  setTrackMidiRouting(channels: number[]): void;
+  configureEffects(reverb: number, chorus: number): void;
   playTestTone(note: number, durationMs: number): void;
   stopAudio(): void;
   scanMidiDevices(): Promise<MidiDeviceInfo[]>;
@@ -41,6 +44,16 @@ export const tinPlayerNative = {
   async startAudio() {
     if (!nativeModule) return false;
     return nativeModule.startAudio();
+  },
+  async loadSoundFont(uri: string) {
+    if (!nativeModule) throw new Error("Módulo Android não disponível");
+    return nativeModule.loadSoundFont(uri);
+  },
+  setTrackMidiRouting(channels: number[]) {
+    nativeModule?.setTrackMidiRouting(channels);
+  },
+  configureEffects(reverb: number, chorus: number) {
+    nativeModule?.configureEffects(reverb, chorus);
   },
   stopAudio() {
     nativeModule?.stopAudio();

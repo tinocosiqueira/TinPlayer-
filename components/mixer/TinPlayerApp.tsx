@@ -6,6 +6,7 @@ import { clamp, createDefaultState, type Performance, type Scene, type TinPlayer
 import { loadTinPlayerState, saveTinPlayerState } from "@/lib/tinplayer/persistence";
 import { playPreviewTestTone } from "@/lib/tinplayer/audioPreview";
 import { tinPlayerNative, type MidiDeviceInfo } from "tinplayer-native";
+import * as DocumentPicker from "expo-document-picker";
 
 const C = { bg: "#0C0D12", panel: "#171923", panel2: "#20232E", line: "#303342", text: "#F7F6FA", muted: "#A8ACBC", violet: "#9A40F2", violet2: "#6D24E6", green: "#25D78A", red: "#E3485B" };
 type Page = "Mixer" | "Cenas" | "Performances" | "Biblioteca" | "Configurações";
@@ -47,6 +48,26 @@ export function TinPlayerApp() {
     const subscription = tinPlayerNative.addMidiMessageListener(() => setMidiCount(n => n + 1));
     return () => subscription.remove();
   }, []);
+  useEffect(() => {
+    if (!ready || Platform.OS === "web") return;
+    tinPlayerNative.setTrackMidiRouting(state.tracks.map(track => track.midiChannel));
+    const averageReverb = state.tracks.length ? state.tracks.reduce((sum, track) => sum + track.fx.reverb, 0) / state.tracks.length : 0;
+    tinPlayerNative.configureEffects(averageReverb / 100, 0);
+  }, [ready, state.tracks]);
+
+  const importSoundFont = async () => {
+    if (Platform.OS === "web" || !tinPlayerNative.isAvailable) { setNotice("A importação SF2/SF3 exige o APK Android próprio do TinPlayer"); return; }
+    try {
+      const result = await DocumentPicker.getDocumentAsync({ type: "*/*", copyToCacheDirectory: true, multiple: false });
+      if (result.canceled || !result.assets[0]) return;
+      const asset = result.assets[0];
+      if (!/\.sf[23]$/i.test(asset.name)) { setNotice("Escolha um arquivo .sf2 ou .sf3"); return; }
+      const loaded = await tinPlayerNative.loadSoundFont(asset.uri);
+      setNotice(`SoundFont carregado: ${asset.name} (ID ${loaded.id})`);
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : "Falha ao carregar SoundFont");
+    }
+  };
 
   const playTestTone = async () => {
     if (Platform.OS === "web") {
@@ -180,8 +201,8 @@ export function TinPlayerApp() {
         <Pressable onPress={() => openCreate("song")} style={styles.outlineAction}><Ionicons name="add-circle-outline" size={18} color={C.violet} /><Text style={styles.linkText}>Adicionar música à performance atual</Text></Pressable>
       </>}
       {page === "Biblioteca" && <>
-        <PageHeading title="Biblioteca" subtitle="Instrumentos de exemplo e bancos locais" action="Importar banco" onAction={() => setNotice("Importador SF2/SF3 será ativado com o módulo de áudio Android")} />
-        <View style={styles.libraryBanner}><Ionicons name="folder-open" size={22} color="#C8A5FF" /><View style={{ flex: 1 }}><Text style={styles.libraryBannerTitle}>Biblioteca do dispositivo</Text><Text style={styles.libraryBannerSub}>Importação de arquivos será habilitada no módulo nativo Android. Nenhum arquivo é enviado para a nuvem.</Text></View></View>
+        <PageHeading title="Biblioteca" subtitle="Instrumentos de exemplo e bancos locais" action="Importar SF2/SF3" onAction={() => { void importSoundFont(); }} />
+        <View style={styles.libraryBanner}><Ionicons name="folder-open" size={22} color="#C8A5FF" /><View style={{ flex: 1 }}><Text style={styles.libraryBannerTitle}>Biblioteca do dispositivo</Text><Text style={styles.libraryBannerSub}>SF2/SF3 selecionado pelo Android e copiado para o armazenamento privado do app; nenhum arquivo é enviado à nuvem.</Text></View></View>
         <View style={styles.filterRow}>{["Todos", "Teclas", "Strings", "Synth", "Bateria"].map(f => <Pressable onPress={() => setLibraryFilter(f)} key={f} style={[styles.filterChip, libraryFilter === f && styles.filterChipActive]}><Text style={[styles.filterText, libraryFilter === f && { color: "white" }]}>{f}</Text></Pressable>)}</View>
         <View style={styles.instrumentGrid}>{INSTRUMENTS.filter((_, i) => libraryFilter === "Todos" || (libraryFilter === "Teclas" && [0, 9].includes(i)) || (libraryFilter === "Strings" && i === 1) || (libraryFilter === "Synth" && [2, 7].includes(i)) || (libraryFilter === "Bateria" && i === 5)).map((name, i) => <Pressable key={name} onPress={() => { const next = state.tracks.map((t, ti) => ti === 0 ? { ...t, instrument: name } : t); patch({ tracks: next }); setNotice(`${name} selecionado na Pista 1`); }} style={styles.instrumentCard}><View style={styles.libraryGlyph}><Ionicons name={i === 5 ? "musical-notes" : "musical-note"} size={23} color={C.violet} /></View><Text style={styles.libraryInstrument}>{name}</Text><Text style={styles.instrumentFormat}>Instrumento demonstrativo</Text></Pressable>)}</View>
       </>}

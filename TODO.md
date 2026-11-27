@@ -1,6 +1,6 @@
 # Entregas do TinPlayer
 
-> Estado do marco atual: a UI compartilhada tem demonstração de tom via Web Audio; o módulo Expo Android local expõe um protótipo Kotlin de AudioTrack, descoberta MIDI e recepção Note On/Off. Ainda não há APK compilado/testado, Oboe/FluidSynth, importação de SoundFonts nem roteamento multitimbral completo. Os itens abaixo continuam como critérios finais e não são considerados concluídos apenas pela existência do protótipo.
+> Estado do marco atual: o módulo Expo Android passou a integrar FluidSynth via AAR/Prefab e JNI, com carregamento local de SF2/SF3, renderização PCM em AudioTrack, roteamento de Note On/Off/CC/Program Change por canal configurado e setters globais de reverb/chorus. TypeScript, lint, testes e autolinking passaram. Ainda não foi compilado nem executado em Android; não marcar itens de motor, importação, estabilidade, FX individuais ou compatibilidade como concluídos até validação no build/aparelho. Preview web segue apenas com Web Audio.
 
 ## 1. Mixer ao vivo de dez pistas
 - A tela principal mostra até 10 pistas independentes, com identificação e nome editável.
