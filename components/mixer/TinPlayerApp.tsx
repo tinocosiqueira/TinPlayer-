@@ -59,6 +59,7 @@ export function TinPlayerApp() {
   const [midiLearn, setMidiLearn] = useState<{ trackId: string; control: MidiLearnControl } | null>(null);
   const [libraryTarget, setLibraryTarget] = useState(0);
   const [editingSceneId, setEditingSceneId] = useState<string | null>(null);
+  const [editingPerformanceId, setEditingPerformanceId] = useState<string | null>(null);
   const compactStrip = landscape
     ? width >= 1300 ? Math.min(136, Math.max(112, (width - 155) / 10)) : 112
     : width >= 1300 ? Math.max(124, Math.min(158, (width - 110) / 10)) : 145;
@@ -431,9 +432,23 @@ export function TinPlayerApp() {
     const next = song.scenes[(at + direction + song.scenes.length) % song.scenes.length];
     setScene(next);
   };
-  const openCreate = (kind: ModalKind) => { setInputName(""); setEditingSceneId(null); setModalKind(kind); };
+  const openCreate = (kind: ModalKind) => { setInputName(""); setEditingSceneId(null); setEditingPerformanceId(null); setModalKind(kind); };
+  const openRenamePerformance = (item: Performance) => { setInputName(item.name); setEditingPerformanceId(item.id); setModalKind("performance"); };
+  const removePerformance = (item: Performance) => {
+    if (state.performances.length <= 1) { setNotice("Mantenha ao menos uma performance no TinPlayer"); return; }
+    const remove = () => setState(current => {
+      const performances = current.performances.filter(candidate => candidate.id !== item.id);
+      if (item.id !== current.activePerformanceId) return { ...current, performances };
+      const next = performances[0]; const nextSong = next.songs[0]; const nextScene = nextSong?.scenes[0];
+      return { ...current, performances, activePerformanceId: next.id, activeSongId: nextSong?.id ?? "", activeSceneId: nextScene?.id ?? "", tracks: nextScene?.tracks ?? current.tracks, bpm: nextScene?.bpm ?? current.bpm, masterVolume: nextScene?.masterVolume ?? current.masterVolume, isPlaying: false };
+    });
+    const prompt = `Excluir a performance “${item.name}” e todas as suas músicas e cenas? Essa ação não pode ser desfeita.`;
+    if (Platform.OS === "web") { if (window.confirm(prompt)) remove(); }
+    else Alert.alert("Excluir performance", prompt, [{ text: "Cancelar", style: "cancel" }, { text: "Excluir", style: "destructive", onPress: remove }]);
+  };
   const createItem = () => {
-    const name = inputName.trim(); if (!name) return;
+    const name = inputName.trim(); if (!name) { setNotice("Digite um nome para a performance"); return; }
+    if (editingPerformanceId && modalKind === "performance") { patch({ performances: state.performances.map(item => item.id === editingPerformanceId ? { ...item, name } : item) }); setEditingPerformanceId(null); setModalKind(null); setNotice("Performance renomeada"); return; }
     if (editingSceneId && modalKind === "scene" && perf && song) { patch({ performances: state.performances.map(p => p.id !== perf.id ? p : { ...p, songs: p.songs.map(s => s.id !== song.id ? s : { ...s, scenes: s.scenes.map(sc => sc.id === editingSceneId ? { ...sc, name } : sc) }) }) }); setEditingSceneId(null); setModalKind(null); return; }
     if (modalKind === "performance") {
       const id = `perf-${Date.now()}`; const songId = `song-${Date.now()}`; const sceneId = `scene-${Date.now()}`;
@@ -491,7 +506,7 @@ export function TinPlayerApp() {
       </>}
       {page === "Performances" && <>
         <PageHeading title="Performances" subtitle="Organize músicas e cenas para cada apresentação" action="Nova performance" onAction={() => openCreate("performance")} />
-        {state.performances.map(item => <Pressable key={item.id} onPress={() => activatePerformance(item)} style={[styles.performanceListCard, item.id === state.activePerformanceId && styles.listCardActive]}><View style={styles.performanceIcon}><Ionicons name="star" size={21} color={C.violet} /></View><View style={styles.listText}><Text style={styles.listTitle}>{item.name}</Text><Text style={styles.listSub}>{item.songs.length} música(s) · {item.songs.reduce((n, s) => n + s.scenes.length, 0)} cena(s)</Text></View><Ionicons name={item.id === state.activePerformanceId ? "checkmark-circle" : "chevron-forward"} size={21} color={item.id === state.activePerformanceId ? C.green : C.muted} /></Pressable>)}
+        {state.performances.map(item => <View key={item.id} style={{ flexDirection: "row", alignItems: "center", gap: 6 }}><Pressable onPress={() => activatePerformance(item)} style={[styles.performanceListCard, { flex: 1 }, item.id === state.activePerformanceId && styles.listCardActive]}><View style={styles.performanceIcon}><Ionicons name="star" size={21} color={C.violet} /></View><View style={styles.listText}><Text style={styles.listTitle}>{item.name}</Text><Text style={styles.listSub}>{item.songs.length} música(s) · {item.songs.reduce((n, song) => n + song.scenes.length, 0)} cena(s)</Text></View><Ionicons name={item.id === state.activePerformanceId ? "checkmark-circle" : "chevron-forward"} size={21} color={item.id === state.activePerformanceId ? C.green : C.muted} /></Pressable><Pressable onPress={() => openRenamePerformance(item)} accessibilityRole="button" accessibilityLabel={`Renomear performance ${item.name}`} style={styles.iconButton}><Ionicons name="pencil" size={17} color={C.violet} /></Pressable><Pressable onPress={() => removePerformance(item)} disabled={state.performances.length <= 1} accessibilityRole="button" accessibilityLabel={`Excluir performance ${item.name}`} style={[styles.iconButton, state.performances.length <= 1 && { opacity: 0.4 }]}><Ionicons name="trash-outline" size={17} color={C.red} /></Pressable></View>)}
         <Pressable onPress={() => openCreate("song")} style={styles.outlineAction}><Ionicons name="add-circle-outline" size={18} color={C.violet} /><Text style={styles.linkText}>Adicionar música à performance atual</Text></Pressable>
       </>}
       {page === "Biblioteca" && <>
@@ -518,7 +533,7 @@ export function TinPlayerApp() {
       </>}
     </ScrollView>}
     {notice ? <View style={styles.toast}><Ionicons name="information-circle" size={18} color="white" /><Text style={styles.toastText}>{notice}</Text></View> : null}
-    <Modal visible={!!modalKind} transparent animationType="fade" onRequestClose={() => setModalKind(null)}><View style={styles.modalShade}><View style={styles.modalCard}><Text style={styles.modalTitle}>{modalKind === "performance" ? "Nova performance" : modalKind === "song" ? "Nova música" : "Nova cena"}</Text><TextInput value={inputName} onChangeText={setInputName} placeholder="Digite um nome" placeholderTextColor="#777C8B" autoFocus style={styles.nameInput} returnKeyType="done" onSubmitEditing={createItem} /><View style={styles.modalActions}><Pressable onPress={() => setModalKind(null)} style={styles.cancelButton}><Text style={styles.cancelText}>Cancelar</Text></Pressable><Pressable onPress={createItem} style={styles.confirmButton}><Text style={styles.confirmText}>Criar</Text></Pressable></View></View></View></Modal>
+    <Modal visible={!!modalKind} transparent animationType="fade" onRequestClose={() => setModalKind(null)}><View style={styles.modalShade}><View style={styles.modalCard}><Text style={styles.modalTitle}>{modalKind === "performance" ? editingPerformanceId ? "Renomear performance" : "Nova performance" : modalKind === "song" ? "Nova música" : editingSceneId ? "Renomear cena" : "Nova cena"}</Text><TextInput value={inputName} onChangeText={setInputName} placeholder="Digite um nome" placeholderTextColor="#777C8B" autoFocus style={styles.nameInput} returnKeyType="done" onSubmitEditing={createItem} /><View style={styles.modalActions}><Pressable onPress={() => setModalKind(null)} style={styles.cancelButton}><Text style={styles.cancelText}>Cancelar</Text></Pressable><Pressable onPress={createItem} style={styles.confirmButton}><Text style={styles.confirmText}>{editingPerformanceId || editingSceneId ? "Salvar" : "Criar"}</Text></Pressable></View></View></View></Modal>
     <Modal visible={!!editingTrack} transparent animationType="slide" onRequestClose={() => setEditingTrack(null)}>
       <View style={styles.modalShade}><View style={[styles.modalCard, styles.editorCard]}>
         <Text style={styles.modalTitle}>Pista {editingTrack ? state.tracks.findIndex(t => t.id === editingTrack.id) + 1 : ""} · MIDI</Text>
