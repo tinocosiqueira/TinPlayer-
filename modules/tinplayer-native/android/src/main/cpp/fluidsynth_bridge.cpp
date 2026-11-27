@@ -3,16 +3,21 @@
 #include <mutex>
 #include <string>
 
+#include <unordered_map>
 namespace {
 std::mutex synth_mutex;
 fluid_settings_t* settings = nullptr;
 fluid_synth_t* synth = nullptr;
 
-bool ensure_synth() {
+int configured_sample_rate = 48000;
+std::unordered_map<std::string, int> soundfont_ids;
+
+bool ensure_synth(int sample_rate = configured_sample_rate) {
   if (synth) return true;
+  configured_sample_rate = sample_rate > 0 ? sample_rate : 48000;
   settings = new_fluid_settings();
   if (!settings) return false;
-  fluid_settings_setnum(settings, "synth.sample-rate", 48000.0);
+  fluid_settings_setnum(settings, "synth.sample-rate", static_cast<double>(configured_sample_rate));
   fluid_settings_setint(settings, "synth.polyphony", 256);
   fluid_settings_setint(settings, "synth.reverb.active", 1);
   fluid_settings_setint(settings, "synth.chorus.active", 1);
@@ -25,6 +30,15 @@ bool ensure_synth() {
   return true;
 }
 
+int load_soundfont_locked(const std::string& file_path) {
+  if (!ensure_synth()) return -1;
+  const auto found = soundfont_ids.find(file_path);
+  if (found != soundfont_ids.end()) return found->second;
+  const int id = fluid_synth_sfload(synth, file_path.c_str(), 0);
+  if (id >= 0) soundfont_ids.emplace(file_path, id);
+  return id;
+}
+
 void throw_state(JNIEnv* env, const char* message) {
   jclass type = env->FindClass("java/lang/IllegalStateException");
   if (type) env->ThrowNew(type, message);
@@ -32,9 +46,9 @@ void throw_state(JNIEnv* env, const char* message) {
 }
 
 extern "C" JNIEXPORT jboolean JNICALL
-Java_expo_modules_tinplayernative_FluidSynthJni_initialize(JNIEnv*, jclass) {
+Java_expo_modules_tinplayernative_FluidSynthJni_initialize(JNIEnv*, jclass, jint sample_rate) {
   std::lock_guard<std::mutex> lock(synth_mutex);
-  return ensure_synth() ? JNI_TRUE : JNI_FALSE;
+  return ensure_synth(sample_rate) ? JNI_TRUE : JNI_FALSE;
 }
 
 extern "C" JNIEXPORT jint JNICALL
@@ -45,8 +59,19 @@ Java_expo_modules_tinplayernative_FluidSynthJni_loadSoundFont(JNIEnv* env, jclas
   std::string file_path(chars);
   env->ReleaseStringUTFChars(path, chars);
   std::lock_guard<std::mutex> lock(synth_mutex);
-  if (!ensure_synth()) return -1;
-  return fluid_synth_sfload(synth, file_path.c_str(), 1);
+  return load_soundfont_locked(file_path);
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_expo_modules_tinplayernative_FluidSynthJni_assignSoundFont(JNIEnv* env, jclass, jint channel, jstring path) {
+  if (!path || channel < 0 || channel >= 16) return JNI_FALSE;
+  const char* chars = env->GetStringUTFChars(path, nullptr);
+  if (!chars) return JNI_FALSE;
+  std::string file_path(chars);
+  env->ReleaseStringUTFChars(path, chars);
+  std::lock_guard<std::mutex> lock(synth_mutex);
+  const int id = load_soundfont_locked(file_path);
+  return id >= 0 && fluid_synth_program_select(synth, channel, id, 0, 0) == FLUID_OK ? JNI_TRUE : JNI_FALSE;
 }
 
 extern "C" JNIEXPORT jboolean JNICALL
@@ -99,6 +124,20 @@ Java_expo_modules_tinplayernative_FluidSynthJni_programChange(JNIEnv*, jclass, j
   if (synth && channel >= 0 && channel < 16 && program >= 0 && program < 128)
     fluid_synth_program_change(synth, channel, program);
 }
+
+extern "C" JNIEXPORT void JNICALL
+Java_expo_modules_tinplayernative_FluidSynthJni_pitchBend(JNIEnv*, jclass, jint channel, jint value) {
+  std::lock_guard<std::mutex> lock(synth_mutex);
+  if (synth && channel >= 0 && channel < 16 && value >= 0 && value <= 16383)
+    fluid_synth_pitch_bend(synth, channel, value);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_expo_modules_tinplayernative_FluidSynthJni_setPitchBendSensitivity(JNIEnv*, jclass, jint channel, jint semitones) {
+  std::lock_guard<std::mutex> lock(synth_mutex);
+  if (ensure_synth() && channel >= 0 && channel < 16 && semitones >= 0 && semitones <= 24)
+    fluid_synth_pitch_wheel_sens(synth, channel, semitones);
+}
 extern "C" JNIEXPORT void JNICALL
 Java_expo_modules_tinplayernative_FluidSynthJni_configureEffects(JNIEnv*, jclass, jfloat reverb, jfloat chorus) {
   std::lock_guard<std::mutex> lock(synth_mutex);
@@ -116,4 +155,5 @@ Java_expo_modules_tinplayernative_FluidSynthJni_shutdown(JNIEnv*, jclass) {
   if (settings) delete_fluid_settings(settings);
   synth = nullptr;
   settings = nullptr;
+  soundfont_ids.clear();
 }

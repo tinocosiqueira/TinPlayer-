@@ -2,6 +2,7 @@ import { EventEmitter, requireOptionalNativeModule } from "expo-modules-core";
 
 export type MidiDeviceInfo = {
   id: number;
+  key: string;
   name: string;
   manufacturer: string;
   product: string;
@@ -16,13 +17,40 @@ export type MidiMessage = {
   data1: number;
   data2: number;
   timestamp: number;
+  deviceId: number;
+  deviceKey: string;
+};
+
+export type SoundFontEntry = {
+  id: string;
+  name: string;
+  path: string;
+  format: "SF2" | "SF3";
+  sizeBytes: number;
+};
+
+export type AudioDiagnostics = {
+  sampleRate: number;
+  framesPerBurst: number;
+  bufferFrames: number;
+  underruns: number;
+  lowLatencyRequested: boolean;
 };
 
 type NativeTinPlayerModule = {
+  hasNotificationPolicyAccess(): boolean;
+  openNotificationPolicySettings(): Promise<boolean>;
+  setDoNotDisturbEnabled(enabled: boolean): boolean;
   startAudio(): Promise<boolean>;
-  loadSoundFont(uri: string): Promise<{ id: number; path: string }>;
+  importSoundFont(uri: string): Promise<SoundFontEntry>;
+  listSoundFonts(): Promise<SoundFontEntry[]>;
+  assignSoundFont(trackIndex: number, path: string): Promise<boolean>;
+  configureTrackMidi(trackIndex: number, enabled: boolean, channel: number, octaveShift: number, lowNote: number, highNote: number, pitchBendRange: number, deviceId: number): void;
   setTrackMidiRouting(channels: number[]): void;
   configureEffects(reverb: number, chorus: number): void;
+  setMasterVolume(percent: number): void;
+  setMasterVolumeMidiCc(cc: number): void;
+  getAudioDiagnostics(): Promise<AudioDiagnostics>;
   playTestTone(note: number, durationMs: number): void;
   stopAudio(): void;
   scanMidiDevices(): Promise<MidiDeviceInfo[]>;
@@ -41,19 +69,47 @@ const emitter = nativeModule as (EventEmitter<TinPlayerEvents> | null);
 
 export const tinPlayerNative = {
   isAvailable: Boolean(nativeModule),
+  hasNotificationPolicyAccess() {
+    return nativeModule ? nativeModule.hasNotificationPolicyAccess() : false;
+  },
+  async openNotificationPolicySettings() {
+    return nativeModule ? nativeModule.openNotificationPolicySettings() : false;
+  },
+  setDoNotDisturbEnabled(enabled: boolean) {
+    return nativeModule ? nativeModule.setDoNotDisturbEnabled(enabled) : false;
+  },
   async startAudio() {
     if (!nativeModule) return false;
     return nativeModule.startAudio();
   },
-  async loadSoundFont(uri: string) {
+  async importSoundFont(uri: string) {
     if (!nativeModule) throw new Error("Módulo Android não disponível");
-    return nativeModule.loadSoundFont(uri);
+    return nativeModule.importSoundFont(uri);
+  },
+  async listSoundFonts() {
+    return nativeModule ? nativeModule.listSoundFonts() : [];
+  },
+  async assignSoundFont(trackIndex: number, path: string) {
+    return nativeModule ? nativeModule.assignSoundFont(trackIndex, path) : false;
+  },
+  configureTrackMidi(trackIndex: number, enabled: boolean, channel: number, octaveShift: number, lowNote: number, highNote: number, pitchBendRange: number, deviceId: number) {
+    nativeModule?.configureTrackMidi(trackIndex, enabled, channel, octaveShift, lowNote, highNote, pitchBendRange, deviceId);
   },
   setTrackMidiRouting(channels: number[]) {
     nativeModule?.setTrackMidiRouting(channels);
   },
   configureEffects(reverb: number, chorus: number) {
     nativeModule?.configureEffects(reverb, chorus);
+  },
+  setMasterVolume(percent: number) {
+    nativeModule?.setMasterVolume(percent);
+  },
+  setMasterVolumeMidiCc(cc: number) {
+    nativeModule?.setMasterVolumeMidiCc(cc);
+  },
+  async getAudioDiagnostics() {
+    if (!nativeModule) return null;
+    return nativeModule.getAudioDiagnostics();
   },
   stopAudio() {
     nativeModule?.stopAudio();

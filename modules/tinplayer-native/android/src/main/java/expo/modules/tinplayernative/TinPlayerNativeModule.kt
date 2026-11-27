@@ -1,6 +1,9 @@
 package expo.modules.tinplayernative
 
 import android.content.Context
+import android.content.Intent
+import android.app.NotificationManager
+import android.media.AudioManager
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
@@ -13,6 +16,8 @@ import android.os.Handler
 import android.os.Looper
 import android.os.Process
 import android.net.Uri
+import android.provider.OpenableColumns
+import android.provider.Settings
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
 import expo.modules.kotlin.Promise
@@ -23,9 +28,9 @@ import java.io.File
 import java.util.UUID
 
 /** FluidSynth PCM blocks are rendered off the UI thread and streamed through Android AudioTrack. */
-private class FluidSynthEngine {
-  private val sampleRate = 48_000
+private class FluidSynthEngine(private val sampleRate: Int, private val framesPerBurst: Int) {
   @Volatile private var running = false
+  @Volatile private var masterVolumePercent = 100
   private var track: AudioTrack? = null
   private var renderThread: Thread? = null
 
@@ -53,7 +58,7 @@ private class FluidSynthEngine {
           .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
           .build()
       )
-      .setBufferSizeInBytes(maxOf(minBytes * 2, sampleRate / 10))
+      .setBufferSizeInBytes(minBytes)
       .setTransferMode(AudioTrack.MODE_STREAM)
     if (Build.VERSION.SDK_INT >= 26) builder.setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
     val created = try { builder.build() } catch (_: Throwable) { return false }
@@ -61,13 +66,13 @@ private class FluidSynthEngine {
       created.release()
       return false
     }
+    if (Build.VERSION.SDK_INT >= 23) created.setBufferSizeInFrames(framesPerBurst.coerceIn(64, 2_048))
     return try {
-      if (!FluidSynthJni.initialize()) { created.release(); return false }
+      if (!FluidSynthJni.initialize(sampleRate)) { created.release(); return false }
       track = created
       running = true
       created.play()
       renderThread = Thread({ renderLoop(created) }, "TinPlayer-Audio").apply {
-        priority = Thread.MAX_PRIORITY
         start()
       }
       true
@@ -81,12 +86,20 @@ private class FluidSynthEngine {
   }
 
   private fun renderLoop(output: AudioTrack) {
-    val buffer = ByteBuffer.allocateDirect(256 * 2 * 2).order(ByteOrder.nativeOrder())
+    val renderFrames = framesPerBurst.coerceIn(64, 2_048)
+    val buffer = ByteBuffer.allocateDirect(renderFrames * 2 * 2).order(ByteOrder.nativeOrder())
+    val samples = buffer.asShortBuffer()
     try {
       Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO)
       while (running) {
         buffer.clear()
-        if (!FluidSynthJni.render(buffer, 256)) break
+        if (!FluidSynthJni.render(buffer, renderFrames)) break
+        val gain = masterVolumePercent.coerceIn(0, 100) / 100f
+        if (gain < 1f) {
+          for (sampleIndex in 0 until renderFrames * 2) {
+            samples.put(sampleIndex, (samples.get(sampleIndex) * gain).toInt().toShort())
+          }
+        }
         var writtenTotal = 0
         while (running && writtenTotal < buffer.capacity()) {
           val written = output.write(buffer, buffer.capacity() - writtenTotal, AudioTrack.WRITE_BLOCKING)
@@ -114,7 +127,24 @@ private class FluidSynthEngine {
   fun controlChange(channel: Int, control: Int, value: Int) { FluidSynthJni.controlChange(channel, control, value) }
   fun programChange(channel: Int, program: Int) { FluidSynthJni.programChange(channel, program) }
   fun configureEffects(reverb: Float, chorus: Float) { FluidSynthJni.configureEffects(reverb, chorus) }
-  fun allNotesOff() { for (channel in 0 until 16) FluidSynthJni.controlChange(channel, 123, 0) }
+  fun assignSoundFont(channel: Int, path: String, pitchBendRange: Int): Boolean {
+    if (!FluidSynthJni.initialize(sampleRate)) return false
+    val assigned = FluidSynthJni.assignSoundFont(channel, path)
+    FluidSynthJni.setPitchBendSensitivity(channel, pitchBendRange.coerceIn(0, 24))
+    return assigned
+  }
+  fun setPitchBendSensitivity(channel: Int, semitones: Int) {
+    if (FluidSynthJni.initialize(sampleRate)) FluidSynthJni.setPitchBendSensitivity(channel, semitones.coerceIn(0, 24))
+  }
+  fun pitchBend(channel: Int, value: Int) { FluidSynthJni.pitchBend(channel, value.coerceIn(0, 16_383)) }
+  fun setMasterVolume(percent: Int) { masterVolumePercent = percent.coerceIn(0, 100) }
+  fun diagnostics(): Map<String, Any> = mapOf(
+    "sampleRate" to sampleRate,
+    "framesPerBurst" to framesPerBurst,
+    "bufferFrames" to (track?.bufferSizeInFrames ?: 0),
+    "underruns" to (track?.underrunCount ?: 0),
+    "lowLatencyRequested" to (Build.VERSION.SDK_INT >= 26)
+  )
   fun loadSoundFont(path: String): Int = FluidSynthJni.loadSoundFont(path)
 
   fun stop() {
@@ -194,24 +224,110 @@ private class MidiStreamParser(private val onChannelMessage: (Int, Int, Int, Lon
 }
 
 class TinPlayerNativeModule : Module() {
+  private var previousInterruptionFilter: Int? = null
+  private var dndAppliedByTinPlayer = false
+
+  private fun soundFontDirectory(context: Context) = File(context.filesDir, "soundfonts").apply { mkdirs() }
+
+  private fun soundFontEntry(file: File): Map<String, Any> {
+    val displayName = file.name.substringAfter('_', file.name)
+    val suffix = displayName.substringAfterLast('.', "").lowercase()
+    return mapOf(
+      "id" to file.name,
+      "name" to displayName,
+      "path" to file.absolutePath,
+      "format" to if (suffix == "sf3") "SF3" else "SF2",
+      "sizeBytes" to file.length()
+    )
+  }
+
+  private fun sourceDisplayName(context: Context, source: Uri): String? {
+    if (source.scheme != "content") return source.lastPathSegment
+    return context.contentResolver.query(source, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+      if (cursor.moveToFirst()) cursor.getString(0) else null
+    }
+  }
+
+  private fun importSoundFontFile(context: Context, uriValue: String): Map<String, Any> {
+    val source = Uri.parse(uriValue)
+    val displayName = sourceDisplayName(context, source) ?: throw IllegalArgumentException("Não foi possível identificar o arquivo escolhido")
+    val suffix = displayName.substringAfterLast('.', "").lowercase()
+    require(suffix == "sf2" || suffix == "sf3") { "Formato não suportado: selecione um arquivo SF2 ou SF3" }
+    val directory = soundFontDirectory(context)
+    val safeName = displayName.replace(Regex("[^A-Za-z0-9._ -]"), "_").trim().take(150)
+    val destination = File(directory, "${UUID.randomUUID()}_$safeName")
+    val input = when (source.scheme) {
+      "content" -> context.contentResolver.openInputStream(source)
+      "file" -> File(source.path ?: throw IllegalArgumentException("URI de arquivo inválida")).inputStream()
+      else -> throw IllegalArgumentException("Apenas URI content:// ou file:// é aceita")
+    } ?: throw IllegalArgumentException("Não foi possível ler o arquivo selecionado")
+    try {
+      input.use { inputStream -> destination.outputStream().use { output -> inputStream.copyTo(output) } }
+    } catch (error: Throwable) {
+      destination.delete()
+      throw error
+    }
+    return soundFontEntry(destination)
+  }
+
+  private data class TrackMidiConfig(val enabled: Boolean = true, val channel: Int = 1, val octave: Int = 0, val low: Int = 0, val high: Int = 127, val bendRange: Int = 2, val deviceId: Int? = null)
+  private data class RoutedMidiNote(val trackIndex: Int, val note: Int)
+
   @Volatile private var engine: FluidSynthEngine? = null
   private val engineLock = Any()
+  @Volatile private var outputSampleRate = 48_000
+  @Volatile private var outputFramesPerBurst = 192
   private fun getOrCreateEngine(): FluidSynthEngine = synchronized(engineLock) {
-    engine ?: FluidSynthEngine().also { engine = it }
+    engine ?: FluidSynthEngine(outputSampleRate, outputFramesPerBurst).also { engine = it }
   }
-  @Volatile private var trackMidiChannels = IntArray(10) { it + 1 }
+  @Volatile private var trackMidiConfigs = Array(10) { index -> TrackMidiConfig(channel = index + 1) }
+  private val activeMidiNotes = ConcurrentHashMap<String, RoutedMidiNote>()
+  @Volatile private var masterVolumeMidiCc = 7
   private var midiManager: MidiManager? = null
   private val openDevices = ConcurrentHashMap<Int, MidiDevice>()
   private val openPorts = ConcurrentHashMap<Int, android.media.midi.MidiOutputPort>()
   private val connectionTokens = ConcurrentHashMap<Int, Int>()
   private val attemptSequence = java.util.concurrent.atomic.AtomicInteger()
+  private fun midiDeviceKey(info: MidiDeviceInfo): String {
+    val properties = info.properties
+    val name = properties.getString(MidiDeviceInfo.PROPERTY_NAME) ?: "MIDI ${info.id}"
+    val manufacturer = properties.getString(MidiDeviceInfo.PROPERTY_MANUFACTURER).orEmpty()
+    val product = properties.getString(MidiDeviceInfo.PROPERTY_PRODUCT).orEmpty()
+    val serial = if (Build.VERSION.SDK_INT >= 23) properties.getString("serial_number") else null
+    return if (!serial.isNullOrBlank()) "serial:${serial.trim()}" else "device:${manufacturer.trim()}|${product.trim()}|${name.trim()}|${info.id}"
+  }
+  private fun startRoutedNote(sourceKey: String, trackIndex: Int, note: Int, velocity: Int) {
+    synchronized(activeMidiNotes) {
+      val routed = RoutedMidiNote(trackIndex, note)
+      val previous = activeMidiNotes.remove(sourceKey)
+      if (previous != null && activeMidiNotes.values.none { it == previous }) engine?.noteOff(previous.trackIndex, previous.note)
+      val alreadyPlaying = activeMidiNotes.containsValue(routed)
+      activeMidiNotes[sourceKey] = routed
+      if (!alreadyPlaying) engine?.noteOn(trackIndex, note, velocity)
+    }
+  }
+  private fun stopRoutedNote(sourceKey: String) {
+    synchronized(activeMidiNotes) {
+      val routed = activeMidiNotes.remove(sourceKey) ?: return
+      if (activeMidiNotes.values.none { it == routed }) engine?.noteOff(routed.trackIndex, routed.note)
+    }
+  }
+  private fun stopNotesForDevice(deviceId: Int) {
+    synchronized(activeMidiNotes) {
+      val prefix = "$deviceId:"
+      val removed = activeMidiNotes.entries.filter { it.key.startsWith(prefix) }.mapNotNull { entry ->
+        if (activeMidiNotes.remove(entry.key, entry.value)) entry.value else null
+      }.distinct()
+      removed.filter { routed -> activeMidiNotes.values.none { it == routed } }.forEach { engine?.noteOff(it.trackIndex, it.note) }
+    }
+  }
   private val deviceListener = object : MidiManager.DeviceCallback() {
     override fun onDeviceAdded(device: MidiDeviceInfo) { sendEvent("onMidiDevicesChanged") }
     override fun onDeviceRemoved(device: MidiDeviceInfo) {
       connectionTokens[device.id] = attemptSequence.incrementAndGet()
       openPorts.remove(device.id)?.close()
       openDevices.remove(device.id)?.close()
-      engine?.allNotesOff()
+      stopNotesForDevice(device.id)
       sendEvent("onMidiDevicesChanged")
     }
   }
@@ -220,13 +336,54 @@ class TinPlayerNativeModule : Module() {
     Name("TinPlayerNative")
     Events("onMidiMessage", "onMidiDevicesChanged")
 
+    Function("hasNotificationPolicyAccess") {
+      val context = appContext.reactContext ?: return@Function false
+      val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+      manager.isNotificationPolicyAccessGranted
+    }
+
+    AsyncFunction("openNotificationPolicySettings") {
+      val activity = appContext.currentActivity
+        ?: throw IllegalStateException("Não foi possível abrir as configurações do Android")
+      activity.startActivity(Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS))
+      true
+    }
+
+    Function("setDoNotDisturbEnabled") { enabled: Boolean ->
+      val context = appContext.reactContext ?: return@Function false
+      val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+      if (!manager.isNotificationPolicyAccessGranted) return@Function false
+      if (enabled) {
+        if (!dndAppliedByTinPlayer) previousInterruptionFilter = manager.currentInterruptionFilter
+        manager.setInterruptionFilter(NotificationManager.INTERRUPTION_FILTER_NONE)
+        dndAppliedByTinPlayer = true
+      } else if (dndAppliedByTinPlayer) {
+        manager.setInterruptionFilter(previousInterruptionFilter ?: NotificationManager.INTERRUPTION_FILTER_ALL)
+        previousInterruptionFilter = null
+        dndAppliedByTinPlayer = false
+      }
+      true
+    }
+
     OnCreate {
       val context = appContext.reactContext ?: return@OnCreate
+      val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+      outputSampleRate = audioManager?.getProperty(AudioManager.PROPERTY_OUTPUT_SAMPLE_RATE)?.toIntOrNull()?.takeIf { it in 8_000..192_000 } ?: 48_000
+      outputFramesPerBurst = audioManager?.getProperty(AudioManager.PROPERTY_OUTPUT_FRAMES_PER_BUFFER)?.toIntOrNull()?.coerceIn(64, 2_048) ?: 192
       midiManager = context.getSystemService(Context.MIDI_SERVICE) as? MidiManager
       midiManager?.registerDeviceCallback(deviceListener, null)
     }
 
     OnDestroy {
+      val context = appContext.reactContext
+      if (dndAppliedByTinPlayer && context != null) {
+        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        if (manager.isNotificationPolicyAccessGranted) {
+          manager.setInterruptionFilter(previousInterruptionFilter ?: NotificationManager.INTERRUPTION_FILTER_ALL)
+        }
+        dndAppliedByTinPlayer = false
+        previousInterruptionFilter = null
+      }
       midiManager?.unregisterDeviceCallback(deviceListener)
       openPorts.values.forEach { it.close() }
       openDevices.values.forEach { it.close() }
@@ -235,35 +392,75 @@ class TinPlayerNativeModule : Module() {
     }
 
     AsyncFunction("startAudio") {
-      getOrCreateEngine().start()
+      val current = getOrCreateEngine()
+      val started = current.start()
+      if (started) trackMidiConfigs.forEachIndexed { index, config -> current.setPitchBendSensitivity(index, config.bendRange) }
+      started
     }
 
-    AsyncFunction("loadSoundFont") { uriValue: String ->
+    AsyncFunction("getAudioDiagnostics") {
+      getOrCreateEngine().diagnostics()
+    }
+
+    AsyncFunction("importSoundFont") { uriValue: String ->
       val context = appContext.reactContext ?: throw IllegalStateException("Contexto Android indisponível")
-      val source = Uri.parse(uriValue)
-      val suffix = (source.lastPathSegment ?: "").substringAfterLast('.', "").lowercase()
-      require(suffix == "sf2" || suffix == "sf3") { "Formato não suportado: selecione um arquivo SF2 ou SF3" }
-      val directory = File(context.filesDir, "soundfonts").apply { mkdirs() }
-      val destination = File(directory, "${UUID.randomUUID()}.$suffix")
-      val input = when (source.scheme) {
-        "content" -> context.contentResolver.openInputStream(source)
-        "file" -> File(source.path ?: throw IllegalArgumentException("URI de arquivo inválida")).inputStream()
-        else -> throw IllegalArgumentException("Apenas URI content:// ou file:// é aceita")
-      } ?: throw IllegalArgumentException("Não foi possível ler o arquivo selecionado")
-      input.use { inputStream -> destination.outputStream().use { output -> inputStream.copyTo(output) } }
-      val id = getOrCreateEngine().loadSoundFont(destination.absolutePath)
-      if (id < 0) { destination.delete(); throw IllegalArgumentException("FluidSynth rejeitou o arquivo SoundFont") }
-      mapOf("id" to id, "path" to destination.absolutePath)
+      importSoundFontFile(context, uriValue)
+    }
+
+    AsyncFunction("listSoundFonts") {
+      val context = appContext.reactContext ?: throw IllegalStateException("Contexto Android indisponível")
+      soundFontDirectory(context).listFiles()
+        ?.filter { it.isFile && it.extension.lowercase() in listOf("sf2", "sf3") }
+        ?.sortedBy { it.name.lowercase() }
+        ?.map { soundFontEntry(it) }
+        ?: emptyList<Map<String, Any>>()
+    }
+
+    AsyncFunction("assignSoundFont") { trackIndex: Int, path: String ->
+      require(trackIndex in 0 until 10) { "Pista SoundFont inválida" }
+      val context = appContext.reactContext ?: throw IllegalStateException("Contexto Android indisponível")
+      val directory = soundFontDirectory(context).canonicalFile
+      val file = File(path).canonicalFile
+      require(file.parentFile == directory && file.isFile && file.extension.lowercase() in listOf("sf2", "sf3")) {
+        "Selecione um arquivo da biblioteca SoundFont privada do TinPlayer"
+      }
+      getOrCreateEngine().assignSoundFont(trackIndex, file.absolutePath, trackMidiConfigs[trackIndex].bendRange)
     }
 
     Function("setTrackMidiRouting") { channels: List<Int> ->
       require(channels.size <= 10 && channels.all { it in 0..16 }) { "Roteamento aceita até 10 canais; 0 desativa a pista" }
-      trackMidiChannels = IntArray(10) { index -> channels.getOrNull(index) ?: 0 }
+      val next = trackMidiConfigs.copyOf()
+      next.indices.forEach { index ->
+        val channel = channels.getOrNull(index) ?: 0
+        next[index] = next[index].copy(enabled = channel > 0, channel = channel.takeIf { it > 0 } ?: next[index].channel)
+      }
+      trackMidiConfigs = next
+    }
+
+    Function("configureTrackMidi") { trackIndex: Int, enabled: Boolean, channel: Int, octaveShift: Int, lowNote: Int, highNote: Int, pitchBendRange: Int, deviceId: Int ->
+      require(trackIndex in 0 until 10 && channel in 1..16 && octaveShift in -4..4 && lowNote in 0..126 && highNote in (lowNote + 1)..127 && pitchBendRange in 0..24) {
+        "Configuração MIDI da pista fora do intervalo permitido"
+      }
+      val next = trackMidiConfigs.copyOf()
+      val sourceId = when { deviceId == -1 -> null; deviceId >= 0 -> deviceId; else -> -2 }
+      next[trackIndex] = TrackMidiConfig(enabled, channel, octaveShift, lowNote, highNote, pitchBendRange, sourceId)
+      trackMidiConfigs = next
+      engine?.setPitchBendSensitivity(trackIndex, pitchBendRange)
     }
 
     Function("configureEffects") { reverb: Double, chorus: Double ->
       require(reverb in 0.0..1.0 && chorus in 0.0..1.0) { "Níveis de efeito devem estar entre 0 e 1" }
       getOrCreateEngine().configureEffects(reverb.toFloat(), chorus.toFloat())
+    }
+
+    Function("setMasterVolume") { percent: Int ->
+      require(percent in 0..100) { "Volume master deve estar entre 0 e 100" }
+      getOrCreateEngine().setMasterVolume(percent)
+    }
+
+    Function("setMasterVolumeMidiCc") { cc: Int ->
+      require(cc == -1 || cc in 0..127) { "CC do volume master deve estar entre 0 e 127 ou -1 para desativar" }
+      masterVolumeMidiCc = cc
     }
 
     Function("playTestTone") { note: Int, durationMs: Int ->
@@ -283,6 +480,7 @@ class TinPlayerNativeModule : Module() {
         val properties = info.properties
         mapOf(
           "id" to info.id,
+          "key" to midiDeviceKey(info),
           "name" to (properties.getString(MidiDeviceInfo.PROPERTY_NAME) ?: "MIDI ${info.id}"),
           "manufacturer" to (properties.getString(MidiDeviceInfo.PROPERTY_MANUFACTURER) ?: ""),
           "product" to (properties.getString(MidiDeviceInfo.PROPERTY_PRODUCT) ?: ""),
@@ -322,20 +520,34 @@ class TinPlayerNativeModule : Module() {
             promise.resolve(false)
             return@openDevice
           }
+          val sourceDeviceKey = midiDeviceKey(info)
           val parser = MidiStreamParser { status, data1, data2, timestamp ->
             val command = status and 0xF0
             val channel = status and 0x0F
-            trackMidiChannels.forEachIndexed { trackIndex, inputChannel ->
-              if (inputChannel == channel + 1) {
-                if (command == 0x90 && data2 > 0) engine?.noteOn(trackIndex, data1, data2)
-                if (command == 0x80 || (command == 0x90 && data2 == 0)) engine?.noteOff(trackIndex, data1)
-                if (command == 0xB0) engine?.controlChange(trackIndex, data1, data2)
-                if (command == 0xC0) engine?.programChange(trackIndex, data1)
+            if (command == 0xB0 && data1 == masterVolumeMidiCc) {
+              engine?.setMasterVolume((data2 * 100 + 63) / 127)
+            }
+            trackMidiConfigs.forEachIndexed { trackIndex, config ->
+              val key = "$deviceId:$trackIndex:$channel:$data1"
+              val sourceMatches = config.deviceId == null || config.deviceId == deviceId
+              if (command == 0x80 || (command == 0x90 && data2 == 0)) {
+                stopRoutedNote(key)
+              } else if (config.enabled && config.channel == channel + 1 && sourceMatches) {
+                when (command) {
+                  0x90 -> if (data1 in config.low..config.high) {
+                    val shifted = (data1 + config.octave * 12).coerceIn(0, 127)
+                    startRoutedNote(key, trackIndex, shifted, data2)
+                  }
+                  0xB0 -> engine?.controlChange(trackIndex, data1, data2)
+                  0xC0 -> engine?.programChange(trackIndex, data1)
+                  0xE0 -> engine?.pitchBend(trackIndex, data1 or (data2 shl 7))
+                }
               }
             }
             sendEvent("onMidiMessage", mapOf(
               "status" to status, "command" to command, "channel" to channel,
-              "data1" to data1, "data2" to data2, "timestamp" to timestamp
+              "data1" to data1, "data2" to data2, "timestamp" to timestamp,
+              "deviceId" to deviceId, "deviceKey" to sourceDeviceKey
             ))
           }
           val receiver = object : MidiReceiver() {
@@ -368,7 +580,7 @@ class TinPlayerNativeModule : Module() {
       connectionTokens[deviceId] = attemptSequence.incrementAndGet()
       openPorts.remove(deviceId)?.close()
       openDevices.remove(deviceId)?.close()
-      engine?.allNotesOff()
+      stopNotesForDevice(deviceId)
     }
   }
 }

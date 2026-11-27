@@ -20,7 +20,17 @@ describe("TinPlayer local persistence", () => {
     const state = createDefaultState();
     state.tracks[0].volume = 31;
     state.tracks[0].midiChannel = 6;
+    state.tracks[0].midiEnabled = false;
+    state.tracks[0].midiDeviceKey = "usb:controller-a";
+    state.tracks[0].octaveShift = -2;
+    state.tracks[0].midiLowNote = 36;
+    state.tracks[0].midiHighNote = 96;
+    state.tracks[0].pitchBendRange = 12;
+    state.tracks[0].soundFontId = "sf-test";
+    state.tracks[0].soundFontName = "Local Bank.sf2";
+    state.tracks[0].soundFontPath = "/private/soundfonts/Local Bank.sf2";
     state.bpm = 128;
+    state.midiMasterVolumeCc = 11;
     state.activeSceneId = "scene-2";
     state.performances[0].songs[0].scenes[1].masterVolume = 42;
 
@@ -29,7 +39,9 @@ describe("TinPlayer local persistence", () => {
 
     expect(loaded.tracks[0].volume).toBe(31);
     expect(loaded.tracks[0].midiChannel).toBe(6);
+    expect(loaded.tracks[0]).toMatchObject({ midiEnabled: false, midiDeviceKey: "usb:controller-a", octaveShift: -2, midiLowNote: 36, midiHighNote: 96, pitchBendRange: 12, soundFontId: "sf-test", soundFontName: "Local Bank.sf2", soundFontPath: "/private/soundfonts/Local Bank.sf2" });
     expect(loaded.bpm).toBe(128);
+    expect(loaded.midiMasterVolumeCc).toBe(11);
     expect(loaded.activeSceneId).toBe("scene-2");
     expect(loaded.performances[0].songs[0].scenes[1].masterVolume).toBe(42);
   });
@@ -39,6 +51,40 @@ describe("TinPlayer local persistence", () => {
     const loaded = await loadTinPlayerState();
     expect(loaded.tracks).toHaveLength(10);
     expect(loaded.activePerformanceId).toBe("performance-1");
+  });
+
+  it("migrates older tracks that predate MIDI and SoundFont fields", async () => {
+    const old = createDefaultState();
+    const stripNewFields = (track: Record<string, unknown>) => {
+      const copy = { ...track };
+      delete copy.midiEnabled;
+      delete copy.midiDeviceKey;
+      delete copy.octaveShift;
+      delete copy.midiLowNote;
+      delete copy.midiHighNote;
+      delete copy.pitchBendRange;
+      delete copy.soundFontId;
+      delete copy.soundFontName;
+      delete copy.soundFontPath;
+      return copy;
+    };
+    const legacy = {
+      ...old,
+      tracks: old.tracks.map(track => stripNewFields(track)),
+      performances: old.performances.map(performance => ({
+        ...performance,
+        songs: performance.songs.map(song => ({
+          ...song,
+          scenes: song.scenes.map(scene => ({ ...scene, tracks: scene.tracks.map(track => stripNewFields(track)) })),
+        })),
+      })),
+    };
+    storage.set("tinplayer.session.v1", JSON.stringify(legacy));
+
+    const loaded = await loadTinPlayerState();
+    expect(loaded.tracks[0]).toMatchObject({ midiEnabled: true, midiDeviceKey: null, octaveShift: 0, midiLowNote: 0, midiHighNote: 127, pitchBendRange: 2, soundFontId: null, soundFontPath: null });
+    expect(loaded.midiMasterVolumeCc).toBe(7);
+    expect(loaded.performances[0].songs[0].scenes[0].tracks[0]).toMatchObject({ midiEnabled: true, pitchBendRange: 2, soundFontName: null });
   });
 
   it("writes a fresh demonstration state when reset", async () => {

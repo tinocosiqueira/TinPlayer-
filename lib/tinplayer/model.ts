@@ -8,6 +8,15 @@ export type Track = {
   solo: boolean;
   pan: number;
   midiChannel: number;
+  midiEnabled: boolean;
+  midiDeviceKey: string | null;
+  octaveShift: number;
+  midiLowNote: number;
+  midiHighNote: number;
+  pitchBendRange: number;
+  soundFontId: string | null;
+  soundFontName: string | null;
+  soundFontPath: string | null;
   eq: { low: number; mid: number; high: number };
   fx: { delay: number; reverb: number };
 };
@@ -31,7 +40,10 @@ export type TinPlayerState = {
   tracks: Track[];
   bpm: number;
   masterVolume: number;
+  midiMasterVolumeCc: number | null;
   isPlaying: boolean;
+  midiMappings: Record<string, { cc: number; channel: number; trackId: string; control: "volume" | "pan" | "reverb" | "delay" }>;
+  favorites: string[];
 };
 
 export const trackColors = ["#9333EA", "#2563EB", "#0D9488", "#4D9B45", "#E87918", "#7C6BA4", "#64748B", "#168B91", "#CF4F88", "#A37432"];
@@ -42,8 +54,21 @@ export function createDefaultTracks(): Track[] {
   return names.map((name, i) => ({
     id: `track-${i + 1}`, name, instrument: instruments[i], color: trackColors[i], volume: i < 3 ? 72 : 58,
     muted: false, solo: false, pan: 0, midiChannel: (i % 10) + 1,
+    midiEnabled: true, midiDeviceKey: null, octaveShift: 0, midiLowNote: 0, midiHighNote: 127, pitchBendRange: 2,
+    soundFontId: null, soundFontName: null, soundFontPath: null,
     eq: { low: 0, mid: 0, high: 0 }, fx: { delay: i === 7 ? 18 : 0, reverb: i < 3 ? 22 : 10 },
   }));
+}
+
+export function createTrack(existingTracks: Track[]): Track {
+  const used = new Set(existingTracks.map(track => track.id));
+  let suffix = 1;
+  while (used.has(`track-${suffix}`)) suffix += 1;
+  const index = existingTracks.length;
+  let nameNumber = 1;
+  while (existingTracks.some(track => track.name === `Pista ${nameNumber}`)) nameNumber += 1;
+  const template = createDefaultTracks()[index % 10];
+  return { ...template, id: `track-${suffix}`, name: `Pista ${nameNumber}`, color: trackColors[index % trackColors.length], midiChannel: (index % 16) + 1, eq: { ...template.eq }, fx: { ...template.fx } };
 }
 
 export function createDefaultState(): TinPlayerState {
@@ -52,10 +77,16 @@ export function createDefaultState(): TinPlayerState {
   return {
     performances: [{ id: "performance-1", name: "Culto Moderno", songs: [{ id: "song-1", name: "Música 01", scenes: [scene, { ...scene, id: "scene-2", name: "Refrão", bpm: 124 }, { ...scene, id: "scene-3", name: "Final", bpm: 118 }] }] }],
     activePerformanceId: "performance-1", activeSongId: "song-1", activeSceneId: "scene-1",
-    tracks, bpm: 120, masterVolume: 76, isPlaying: false,
+    tracks, bpm: 120, masterVolume: 76, midiMasterVolumeCc: 7, isPlaying: false, midiMappings: {}, favorites: [],
   };
 }
 
 export function clamp(value: number, min = 0, max = 100) {
   return Math.max(min, Math.min(max, value));
+}
+
+/** Troca duas posições sem alterar a identidade/persistência das pistas. */
+export function swapTracks(tracks: Track[], from: number, to: number): Track[] {
+  if (from < 0 || to < 0 || from >= tracks.length || to >= tracks.length || from === to) return tracks;
+  const next = [...tracks]; [next[from], next[to]] = [next[to], next[from]]; return next;
 }

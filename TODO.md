@@ -1,15 +1,21 @@
 # Entregas do TinPlayer
 
-> Estado do marco atual: o módulo Expo Android passou a integrar FluidSynth via AAR/Prefab e JNI, com carregamento local de SF2/SF3, renderização PCM em AudioTrack, roteamento de Note On/Off/CC/Program Change por canal configurado e setters globais de reverb/chorus. TypeScript, lint, testes e autolinking passaram. Ainda não foi compilado nem executado em Android; não marcar itens de motor, importação, estabilidade, FX individuais ou compatibilidade como concluídos até validação no build/aparelho. Preview web segue apenas com Web Audio.
+> Estado do marco em 27/11/2026: `pnpm check` e `pnpm test` passaram (37 aprovados, 1 ignorado). `npx expo prebuild --platform android --no-install` e `:app:assembleDebug` passaram; o APK debug desta entrega inclui bundle JavaScript embutido e não requer Metro para abrir. O pacote id `space.manus.tinplayer.t098951602814946`, as permissões POST_NOTIFICATIONS/DND, o ícone Android de notificação e as bibliotecas FluidSynth/JNI para arm64 e armeabi-v7a foram conferidos. A prévia Web não oferece MIDI físico, SoundFonts nem medição real de latência. Não houve teste funcional em aparelho Android nesta rodada; confirmação física da orientação, ícone de status e DND, latência, MIDI USB e reprodução de bancos segue pendente.
+
+## Estado desta rodada (27/11/2026)
+- Implementado nesta revisão: manter a tela ativa com `expo-keep-awake`; registrar o canal e ícone monocromático da notificação de sessão; pedir permissão de notificação quando necessária; oferecer fluxo para o acesso especial de Não Perturbe e restaurar o filtro anterior ao encerrar o módulo nativo; compactar o cabeçalho e usar fader horizontal único por pista em paisagem, com faixa rolável apenas na horizontal; remover do JSX e dos estilos a antiga barra inferior duplicada. Em Android, manter tela ligada não requer diálogo de permissão; silenciar notificações requer aprovação manual em Configurações do sistema.
+- Exclusão/duplicação/renomeação completa de músicas e performances, exclusão/duplicação de cenas, edição de presets reais da biblioteca e gestos de reordenação drag-and-drop seguem pendentes. A adequação visual final e o comportamento da permissão especial DND precisam ser conferidos no dispositivo.
+- Build Android debug configurado com bundle JavaScript embutido para abertura sem Metro; artefato `dist/TinPlayer-debug.apk` foi compilado, verificado e está pronto para instalação. Nenhum teste em aparelho foi realizado.
 
 ## 1. Mixer ao vivo de dez pistas
 - A tela principal mostra até 10 pistas independentes, com identificação e nome editável.
-- Cada pista permite selecionar instrumento/banco, controlar volume, MUTE, PAN, EQ, DELAY e REVERB, inclusive nível individual dos efeitos.
+- Cada pista permite selecionar instrumento/banco SF2/SF3 de forma explícita e mostrar o nome do arquivo atribuído, além de controlar volume, MUTE, PAN, EQ, DELAY e REVERB, inclusive nível individual dos efeitos.
 - Cada pista pode executar instrumento/sample de forma independente; estado da pista é preservado ao trocar de tela/cena.
 - Controles importantes permanecem acessíveis durante apresentação e respondem a toque/controle MIDI quando o suporte nativo correspondente estiver implementado.
 
 ## 2. Biblioteca, importação e formatos
 - O usuário pode escolher arquivos de banco/sample, identificar formato quando reconhecível e guardar instrumentos numa biblioteca organizada por categorias.
+- Arquivos SF2/SF3 importados ficam no diretório privado persistente do app `filesDir/soundfonts`; ao reabrir o app, a biblioteca local lista esses arquivos e, ao escolher um SF2 numa pista, abre primeiro essa lista interna. O seletor Android é usado apenas para importar um arquivo novo para a pasta do app.
 - Suporte desejado: SoundFont SF2 e SF3, WAV, AIFF e bancos baseados em samples.
 - Importador identifica fabricante/formato e registra se leitura é direta ou se exige conversão.
 - Quando tecnicamente possível, extração preserva samples, mapa de notas, zonas, camadas de velocity, afinação, loops, envelopes e parâmetros necessários à reprodução.
@@ -18,10 +24,15 @@
 
 ## 3. Controle MIDI e roteamento
 - Dispositivos MIDI compatíveis podem ser descobertos e mensagens recebidas/encaminhadas para uma ou várias pistas.
+- Ao abrir o aplicativo, os controladores MIDI são buscados automaticamente; durante o uso, adição/remoção física e retorno do app ao primeiro plano atualizam a lista sem exigir navegação até Configurações.
+- Controladores MIDI compatíveis encontrados podem ser conectados simultaneamente, e cada pista oferece escolha persistente do controlador de entrada específico ou de todos os controladores.
 - Cada pista pode receber canal MIDI independente, inclusive configuração multitimbral de até 10 pistas.
+- Cada pista permite ativar/desativar recepção e ajustar canal de entrada, oitava/transposição, primeira e última tecla aceitas e alcance de pitch bend; cada parâmetro atua somente na pista e permanece salvo em cena.
+- Mixer e pistas mostram se há dispositivo MIDI conectado, mensagens chegando e o canal atribuído/recebido, sem apresentar atividade fictícia.
 - Roteamento pode definir pistas que recebem Note On/Off, filtros, canais, Program Change e Control Change.
 - MIDI Learn associa parâmetro selecionado a um controle físico recebido e permite salvar, editar, remover e reutilizar associação.
 - Volume, mute, seleção de pista/instrumento/timbre, EQ, delay, reverb, pan, cena, música, performance e transporte podem receber mapeamento MIDI.
+- O volume master possui mapeamento de Control Change configurável (padrão CC 7), recebe valores MIDI de qualquer canal/controlador compatível e aplica o ganho no áudio sem reiniciar o motor.
 - Configurações MIDI são salvas em performances/cenas.
 - Zonas de teclado, Split, Layer, faixas de notas e velocity, transposição e oitavas independentes são configuráveis por pista/instrumento.
 
@@ -43,6 +54,8 @@
 ## 6. Motor de áudio, mixer e efeitos
 - Saída prioritária de áudio; gravação multipista não é requisito.
 - Arquitetura Android busca baixa latência, estabilidade, baixo consumo, compatibilidade com USB Audio/interfaces externas/taxas de amostragem e reprodução simultânea de até 10 pistas.
+- O caminho de saída pede o modo de baixa latência, usa taxa de amostragem e bursts anunciados pelo dispositivo e reduz buffers/blocos; a meta de aproximadamente 4 ms só pode ser declarada após medição física da rota usada, e não é garantida por este ajuste.
+- Reduzir a fila interna de áudio para um burst do sistema quando viável, expor underruns/buffer para diagnóstico e manter configuração mais estável se a menor fila causar estalos; a latência percebida pelo usuário continua pendente de medição no Moto G54.
 - Gerenciar memória/carregamento de bancos e reduzir estalos, travamentos e interrupções.
 - Efeitos por instrumento e por pista: equalização, delay, reverb, pan, volume/envios e ativação.
 - Buses auxiliares compartilhados incluem exemplos Reverb Hall, Reverb Room, Delay Stereo e Delay Ping Pong; reutilizar instâncias de efeitos quando possível.
@@ -50,7 +63,11 @@
 
 ## 7. Experiência ao vivo
 - Interface adequada a palco, com navegação rápida para mixer, cenas, performances, biblioteca e configurações.
-- Referência visual: fundo escuro, acentos violeta, cabeçalho e barra de transporte, indicação de performance/cena/BPM e strips coloridos com instrumento, medidor, fader, solo e mute.
+- A interface Android prioriza orientação horizontal e mantém o mixer como tela principal; BPM e volume master ficam no cabeçalho e não há barra de transporte inferior redundante.
+- Performance, cenas e strips coloridos ficam visíveis no mesmo quadro paisagem sem rolagem vertical; apenas as pistas deslizam horizontalmente, com controles de cada pista compactados para a altura disponível.
+- A cena ativa tem acesso à cena anterior/próxima e pode ser escolhida por carrossel horizontal.
+- Durante a sessão, o app mostra uma notificação persistente com ícone de status. Solicita permissão Android de notificações quando necessário e explica que silenciar as demais exige conceder manualmente o acesso especial de Não Perturbe em Configurações; a tela permanece acordada enquanto o app está aberto.
+- Referência visual: fundo escuro, acentos violeta, cabeçalho, indicação de performance/cena/BPM e strips coloridos com instrumento, medidor/fader, solo e mute.
 - Mixer adapta-se a telefone e tablet; operação principal evita menus profundos.
 - A aparência não deve prometer indicadores de áudio reais enquanto não houver motor nativo ligado.
 

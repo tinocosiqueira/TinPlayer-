@@ -18,6 +18,12 @@ Integração inicial adotada: AAR Maven Central 2.4.6 via Prefab/CMake, mantendo
 
 O app oferece na página Biblioteca um seletor de arquivo e o módulo copia o SoundFont aceito para `filesDir/soundfonts`, no armazenamento privado persistente. A API retorna ID FluidSynth e caminho privado. A lista/importação persistida na biblioteca/cena e a recarga automática depois de reiniciar o processo ainda precisam ser implementadas.
 
+## Áudio de baixa latência Android
+
+O guia oficial do Android recomenda consultar `PROPERTY_OUTPUT_SAMPLE_RATE` e `PROPERTY_OUTPUT_FRAMES_PER_BUFFER`, gerar blocos alinhados a múltiplos do burst e reduzir a fila de saída; os tamanhos variam por aparelho e build Android. O mesmo guia informa que não existe API de runtime que determine a latência real de uma rota e descreve medição por loopback/medição elétrica como forma de estimá-la. Portanto, tamanho do buffer solicitado não comprova latência de 4 ms. [14]
+
+Para áudio interativo, a checklist oficial do Android recomenda Oboe/AAudio com modo LowLatency, callback de dados e buffer de aproximadamente dois bursts; ela alerta que writes bloqueantes podem apresentar latência maior e que os resultados variam bastante entre dispositivos. O TinPlayer ainda mantém AudioTrack neste incremento, solicita modo de baixa latência quando disponível, consulta a taxa/burst anunciados e reduz a fila para dois bursts. Oboe continua sendo a próxima opção arquitetural se a medição no Moto G54 não for satisfatória. [15] [16]
+
 ## Referências
 
 [1]: https://www.fluidsynth.org/wiki/BuildingForAndroid/ "Guia upstream de compilação Android do FluidSynth"
@@ -33,3 +39,6 @@ O app oferece na página Biblioteca um seletor de arquivo e o módulo copia o So
 [11]: https://www.fluidsynth.org/wiki/api/reverb-effect/ "API do efeito reverb"
 [12]: https://www.fluidsynth.org/wiki/api/chorus-effect/ "API do efeito chorus"
 [13]: https://www.fluidsynth.org/wiki/SoundFont3Format/ "Descrição upstream do formato SF3"
+[14]: https://developer.android.com/ndk/guides/audio/audio-latency "Android NDK: latência de áudio e medições"
+[15]: https://developer.android.com/games/sdk/oboe/low-latency-audio "Android: checklist de áudio de baixa latência com Oboe"
+[16]: https://developer.android.com/ndk/guides/audio/aaudio/aaudio "Android NDK: AAudio e otimização de buffers"

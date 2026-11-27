@@ -85,7 +85,7 @@ const config: ExpoConfig & { logoUrl: string } = {
     },
     predictiveBackGestureEnabled: false,
     package: env.androidPackage,
-    permissions: ["POST_NOTIFICATIONS"],
+    permissions: ["POST_NOTIFICATIONS", "ACCESS_NOTIFICATION_POLICY"],
     intentFilters: [
       {
         action: "VIEW",
@@ -108,6 +108,15 @@ const config: ExpoConfig & { logoUrl: string } = {
   plugins: [
     "expo-asset",
     "expo-router",
+    "./plugins/withDebugBundle",
+    [
+      "expo-notifications",
+      {
+        icon: "./assets/images/android-icon-monochrome.png",
+        color: "#9A40F2",
+        defaultChannel: "tinplayer-live",
+      },
+    ],
     [
       "expo-audio",
       {
