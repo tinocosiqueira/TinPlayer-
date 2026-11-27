@@ -27,6 +27,8 @@ import java.nio.ByteOrder
 import java.io.File
 import java.util.UUID
 
+private const val MAX_TRACKS = 16
+
 /** FluidSynth PCM blocks are rendered off the UI thread and streamed through Android AudioTrack. */
 private class FluidSynthEngine(private val sampleRate: Int, private val framesPerBurst: Int) {
   @Volatile private var running = false
@@ -280,7 +282,7 @@ class TinPlayerNativeModule : Module() {
   private fun getOrCreateEngine(): FluidSynthEngine = synchronized(engineLock) {
     engine ?: FluidSynthEngine(outputSampleRate, outputFramesPerBurst).also { engine = it }
   }
-  @Volatile private var trackMidiConfigs = Array(10) { index -> TrackMidiConfig(channel = index + 1) }
+  @Volatile private var trackMidiConfigs = Array(MAX_TRACKS) { index -> TrackMidiConfig(channel = index + 1) }
   private val activeMidiNotes = ConcurrentHashMap<String, RoutedMidiNote>()
   @Volatile private var masterVolumeMidiCc = 7
   private var midiManager: MidiManager? = null
@@ -417,7 +419,7 @@ class TinPlayerNativeModule : Module() {
     }
 
     AsyncFunction("assignSoundFont") { trackIndex: Int, path: String ->
-      require(trackIndex in 0 until 10) { "Pista SoundFont inválida" }
+      require(trackIndex in 0 until MAX_TRACKS) { "Pista SoundFont inválida" }
       val context = appContext.reactContext ?: throw IllegalStateException("Contexto Android indisponível")
       val directory = soundFontDirectory(context).canonicalFile
       val file = File(path).canonicalFile
@@ -428,7 +430,7 @@ class TinPlayerNativeModule : Module() {
     }
 
     Function("setTrackMidiRouting") { channels: List<Int> ->
-      require(channels.size <= 10 && channels.all { it in 0..16 }) { "Roteamento aceita até 10 canais; 0 desativa a pista" }
+      require(channels.size <= MAX_TRACKS && channels.all { it in 0..16 }) { "Roteamento aceita até $MAX_TRACKS pistas; 0 desativa a pista" }
       val next = trackMidiConfigs.copyOf()
       next.indices.forEach { index ->
         val channel = channels.getOrNull(index) ?: 0
@@ -438,7 +440,7 @@ class TinPlayerNativeModule : Module() {
     }
 
     Function("configureTrackMidi") { trackIndex: Int, enabled: Boolean, channel: Int, octaveShift: Int, lowNote: Int, highNote: Int, pitchBendRange: Int, deviceId: Int ->
-      require(trackIndex in 0 until 10 && channel in 1..16 && octaveShift in -4..4 && lowNote in 0..126 && highNote in (lowNote + 1)..127 && pitchBendRange in 0..24) {
+      require(trackIndex in 0 until MAX_TRACKS && channel in 1..16 && octaveShift in -4..4 && lowNote in 0..126 && highNote in (lowNote + 1)..127 && pitchBendRange in 0..24) {
         "Configuração MIDI da pista fora do intervalo permitido"
       }
       val next = trackMidiConfigs.copyOf()

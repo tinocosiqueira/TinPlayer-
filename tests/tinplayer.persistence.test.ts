@@ -31,6 +31,9 @@ describe("TinPlayer local persistence", () => {
     state.tracks[0].soundFontPath = "/private/soundfonts/Local Bank.sf2";
     state.bpm = 128;
     state.midiMasterVolumeCc = 11;
+    state.midiMappings["track-1:solo"] = { cc: 20, channel: 1, trackId: "track-1", control: "solo" };
+    state.midiMappings["master:masterVolume"] = { cc: 21, channel: 1, trackId: "master", control: "masterVolume" };
+    state.midiMappings["scene-1:scene"] = { cc: 3, channel: 1, trackId: "scene-1", control: "scene", kind: "program" };
     state.activeSceneId = "scene-2";
     state.performances[0].songs[0].scenes[1].masterVolume = 42;
 
@@ -42,8 +45,27 @@ describe("TinPlayer local persistence", () => {
     expect(loaded.tracks[0]).toMatchObject({ midiEnabled: false, midiDeviceKey: "usb:controller-a", octaveShift: -2, midiLowNote: 36, midiHighNote: 96, pitchBendRange: 12, soundFontId: "sf-test", soundFontName: "Local Bank.sf2", soundFontPath: "/private/soundfonts/Local Bank.sf2" });
     expect(loaded.bpm).toBe(128);
     expect(loaded.midiMasterVolumeCc).toBe(11);
+    expect(loaded.midiMappings["track-1:solo"]).toMatchObject({ cc: 20, control: "solo" });
+    expect(loaded.midiMappings["master:masterVolume"]).toMatchObject({ cc: 21, control: "masterVolume" });
+    expect(loaded.midiMappings["scene-1:scene"]).toMatchObject({ cc: 3, control: "scene", kind: "program" });
     expect(loaded.activeSceneId).toBe("scene-2");
     expect(loaded.performances[0].songs[0].scenes[1].masterVolume).toBe(42);
+  });
+
+  it("round-trips sessions with 11 and 16 tracks and preserves scene snapshots", async () => {
+    for (const count of [11, 16]) {
+      storage.clear();
+      const state = createDefaultState();
+      while (state.tracks.length < count) {
+        const n = state.tracks.length + 1;
+        state.tracks.push({ ...state.tracks[0], id: `track-${n}`, name: `Pista ${n}` });
+      }
+      state.performances[0].songs[0].scenes[0].tracks = state.tracks.map(track => ({ ...track, eq: { ...track.eq }, fx: { ...track.fx } }));
+      await saveTinPlayerState(state);
+      const loaded = await loadTinPlayerState();
+      expect(loaded.tracks).toHaveLength(count);
+      expect(loaded.performances[0].songs[0].scenes[0].tracks).toHaveLength(count);
+    }
   });
 
   it("falls back to defaults for malformed session data", async () => {

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ActivityIndicator, Alert, AppState, Linking, Modal, Platform, Pressable, ScrollView, StatusBar, StyleSheet, Text, TextInput, useWindowDimensions, View } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { ChannelStrip } from "@/components/mixer/ChannelStrip";
-import { clamp, createDefaultState, createTrack, type Performance, type Scene, type TinPlayerState, type Track, swapTracks } from "@/lib/tinplayer/model";
+import { clamp, createDefaultState, createTrack, MAX_TRACKS, MIN_TRACKS, type MidiLearnControl, type Performance, type Scene, type TinPlayerState, type Track, swapTracks } from "@/lib/tinplayer/model";
 import { loadTinPlayerState, saveTinPlayerState } from "@/lib/tinplayer/persistence";
 import { playPreviewTestTone } from "@/lib/tinplayer/audioPreview";
 import { tinPlayerNative, type MidiDeviceInfo, type SoundFontEntry } from "tinplayer-native";
@@ -56,7 +56,7 @@ export function TinPlayerApp() {
   const autoConnectBlockedRef = useRef(new Set<number>());
   const [midiCount, setMidiCount] = useState(0);
   const [scanningMidi, setScanningMidi] = useState(false);
-  const [midiLearn, setMidiLearn] = useState<{ trackId: string; control: "volume" | "pan" | "reverb" | "delay" } | null>(null);
+  const [midiLearn, setMidiLearn] = useState<{ trackId: string; control: MidiLearnControl } | null>(null);
   const [libraryTarget, setLibraryTarget] = useState(0);
   const [editingSceneId, setEditingSceneId] = useState<string | null>(null);
   const compactStrip = landscape
@@ -194,18 +194,49 @@ export function TinPlayerApp() {
   useEffect(() => {
     const subscription = tinPlayerNative.addMidiMessageListener(message => {
       setMidiCount(n => n + 1);
-      if (message.command === 0xB0 && midiLearn) {
+      const isCc = message.command === 0xB0;
+      const isProgram = message.command === 0xC0;
+      if (midiLearn && (isCc || (isProgram && midiLearn.control === "scene"))) {
+        const kind: "cc" | "program" = isProgram ? "program" : "cc";
         const key = `${midiLearn.trackId}:${midiLearn.control}`;
-        setState(current => ({ ...current, midiMappings: { ...current.midiMappings, [key]: { cc: message.data1, channel: message.channel + 1, trackId: midiLearn.trackId, control: midiLearn.control } } }));
-        setMidiLearn(null); setNotice(`MIDI Learn salvo: CC ${message.data1}`); return;
+        setState(current => {
+          const midiMappings = { ...current.midiMappings, [key]: { cc: message.data1, channel: message.channel + 1, trackId: midiLearn.trackId, control: midiLearn.control, kind } };
+          if (midiLearn.control === "masterVolume") return { ...current, midiMappings, midiMasterVolumeCc: null };
+          return { ...current, midiMappings };
+        });
+        setMidiLearn(null); setNotice(`MIDI Learn salvo: ${isProgram ? "Program Change" : "CC"} ${message.data1}`); return;
       }
-      if (message.command === 0xB0) {
-        const mapping = Object.values(state.midiMappings).find(m => m.cc === message.data1 && (m.channel === message.channel + 1 || m.channel === 0));
-        if (mapping) { const val = Math.round(message.data2 * (mapping.control === "pan" ? 200 : 100) / 127); updateTrack(mapping.trackId, mapping.control === "pan" ? { pan: val - 100 } : mapping.control === "reverb" || mapping.control === "delay" ? { fx: { ...(state.tracks.find(t => t.id === mapping.trackId)?.fx ?? {delay:0,reverb:0}), [mapping.control]: val } } : { volume: val }); }
+      const triggerScene = (sceneId: string) => {
+        for (const performance of state.performances) for (const song of performance.songs) {
+          const target = song.scenes.find(item => item.id === sceneId);
+          if (target) {
+            setState(current => ({ ...current, activePerformanceId: performance.id, activeSongId: song.id, activeSceneId: target.id, tracks: target.tracks.map(t => ({ ...t, eq: { ...t.eq }, fx: { ...t.fx } })), bpm: target.bpm, masterVolume: target.masterVolume, isPlaying: false }));
+            setPage("Mixer"); return;
+          }
+        }
+      };
+      if (isCc) {
+        const matches = Object.values(state.midiMappings).filter(m => (m.kind ?? "cc") === "cc" && m.cc === message.data1 && (m.channel === message.channel + 1 || m.channel === 0));
+        const value = Math.round(message.data2 * 100 / 127);
+        for (const mapping of matches) {
+          if (mapping.control === "scene") { if (message.data2 >= 64) triggerScene(mapping.trackId); continue; }
+          if (mapping.control === "masterVolume") { setState(current => current.masterVolume === value ? current : { ...current, masterVolume: value }); continue; }
+          setState(current => ({ ...current, tracks: current.tracks.map(track => {
+            if (track.id !== mapping.trackId) return track;
+            if (mapping.control === "volume") return { ...track, volume: value };
+            if (mapping.control === "pan") return { ...track, pan: Math.round(message.data2 * 200 / 127) - 100 };
+            if (mapping.control === "reverb" || mapping.control === "delay") return { ...track, fx: { ...track.fx, [mapping.control]: value } };
+            if (mapping.control === "solo") return { ...track, solo: message.data2 >= 64 };
+            if (mapping.control === "mute") return { ...track, muted: message.data2 >= 64 };
+            return track;
+          }) }));
+        }
+        const hasMasterMapping = matches.some(m => m.control === "masterVolume");
+        if (!hasMasterMapping && state.midiMasterVolumeCc !== null && message.data1 === state.midiMasterVolumeCc) setState(current => ({ ...current, masterVolume: value }));
       }
-      if (message.command === 0xB0 && state.midiMasterVolumeCc !== null && message.data1 === state.midiMasterVolumeCc) {
-        const masterVolume = Math.round(message.data2 * 100 / 127);
-        setState(current => current.masterVolume === masterVolume ? current : { ...current, masterVolume });
+      if (isProgram) {
+        const mapping = Object.values(state.midiMappings).find(m => m.control === "scene" && m.kind === "program" && m.cc === message.data1 && (m.channel === message.channel + 1 || m.channel === 0));
+        if (mapping) triggerScene(mapping.trackId);
       }
       if (message.command !== 0x90 || message.data2 === 0) return;
       const hits = state.tracks.filter(track => routeMidiNote(track, message.channel, message.data1, message.deviceKey) !== null).map(track => track.id);
@@ -374,12 +405,12 @@ export function TinPlayerApp() {
     patch({ bpm: Math.max(40, Math.min(240, Math.round(60_000 / averageInterval))) });
   };
   const addTrack = () => {
-    if (state.tracks.length >= 16) { setNotice("Limite de 16 pistas atingido"); return; }
-    setState(current => current.tracks.length >= 16 ? current : { ...current, tracks: [...current.tracks, createTrack(current.tracks)] });
+    if (state.tracks.length >= MAX_TRACKS) { setNotice(`Limite de ${MAX_TRACKS} pistas atingido`); return; }
+    setState(current => current.tracks.length >= MAX_TRACKS ? current : { ...current, tracks: [...current.tracks, createTrack(current.tracks)] });
   };
   const removeTrack = (track: Track) => {
-    if (state.tracks.length <= 1) { setNotice("O mixer precisa manter ao menos uma pista"); return; }
-    const confirmRemoval = () => setState(current => current.tracks.length <= 1 ? current : { ...current, tracks: current.tracks.filter(item => item.id !== track.id) });
+    if (state.tracks.length <= MIN_TRACKS) { setNotice(`O mixer precisa manter ao menos ${MIN_TRACKS} pista`); return; }
+    const confirmRemoval = () => setState(current => current.tracks.length <= MIN_TRACKS ? current : { ...current, tracks: current.tracks.filter(item => item.id !== track.id) });
     if (Platform.OS === "web") {
       if (window.confirm(`Excluir ${track.name}? A alteração será mantida ao salvar esta cena.`)) confirmRemoval();
     } else {
@@ -400,7 +431,7 @@ export function TinPlayerApp() {
     const next = song.scenes[(at + direction + song.scenes.length) % song.scenes.length];
     setScene(next);
   };
-  const openCreate = (kind: ModalKind) => { setInputName(""); setModalKind(kind); };
+  const openCreate = (kind: ModalKind) => { setInputName(""); setEditingSceneId(null); setModalKind(kind); };
   const createItem = () => {
     const name = inputName.trim(); if (!name) return;
     if (editingSceneId && modalKind === "scene" && perf && song) { patch({ performances: state.performances.map(p => p.id !== perf.id ? p : { ...p, songs: p.songs.map(s => s.id !== song.id ? s : { ...s, scenes: s.scenes.map(sc => sc.id === editingSceneId ? { ...sc, name } : sc) }) }) }); setEditingSceneId(null); setModalKind(null); return; }
@@ -420,7 +451,7 @@ export function TinPlayerApp() {
   };
   const activatePerformance = (item: Performance) => {
     const firstSong = item.songs[0]; const firstScene = firstSong?.scenes[0];
-    setState(current => ({ ...current, activePerformanceId: item.id, activeSongId: firstSong?.id ?? "", activeSceneId: firstScene?.id ?? "", tracks: firstScene?.tracks ?? current.tracks, bpm: firstScene?.bpm ?? current.bpm })); setPage("Mixer");
+    setState(current => ({ ...current, activePerformanceId: item.id, activeSongId: firstSong?.id ?? "", activeSceneId: firstScene?.id ?? "", tracks: firstScene?.tracks ?? current.tracks, bpm: firstScene?.bpm ?? current.bpm, masterVolume: firstScene?.masterVolume ?? current.masterVolume })); setPage("Mixer");
   };
   const adjustBpm = (by: number) => patch({ bpm: Math.max(40, Math.min(240, state.bpm + by)) });
   const tracksWidth = landscape
@@ -448,7 +479,7 @@ export function TinPlayerApp() {
           <View style={[styles.performanceCard, landscape && { width: 155, padding: 5, paddingLeft: 10 }, width < 820 && !landscape && { width: "100%", minHeight: 88 }]}><View style={styles.cardAccent} /><Text numberOfLines={1} style={[styles.eyebrow, landscape && { fontSize: 7, letterSpacing: 0 }]}>PERFORMANCE · {song?.name ?? "Música"}</Text><Text numberOfLines={1} style={[styles.performanceName, landscape && { fontSize: 14, marginTop: 3 }]}>{perf?.name ?? "Sem performance"}</Text>{!landscape && <Text style={styles.subline}><Ionicons name="musical-note" size={13} color={C.muted} /> {scene?.name ?? "Cena 1"} · BPM {state.bpm}</Text>}</View>
           <View style={[styles.sceneCarousel, landscape && { height: 40, minHeight: 40 }, width < 820 && !landscape && { width: "100%", minHeight: 62 }]}><IconButton icon="chevron-back" compact={landscape} onPress={() => cycleScene(-1)} /><ScrollView horizontal snapToAlignment="center" showsHorizontalScrollIndicator={false} contentContainerStyle={styles.sceneCarouselItems}>{song?.scenes.map((item, index) => <Pressable key={item.id} onPress={() => setScene(item)} style={[styles.sceneCarouselItem, landscape && { minWidth: 112, paddingHorizontal: 7, paddingVertical: 4 }, item.id === state.activeSceneId && styles.sceneCarouselItemActive]}><Text numberOfLines={1} style={[styles.songTitle, landscape && { fontSize: 10 }]}>{String(index + 1).padStart(2, "0")} · {item.name}</Text>{!landscape && <Text numberOfLines={1} style={styles.songSubtitle}>{item.tracks.filter(t => !t.muted).slice(0, 2).map(t => t.instrument).join(" + ")}</Text>}</Pressable>)}</ScrollView><IconButton icon="chevron-forward" compact={landscape} onPress={() => cycleScene(1)} /></View>
         </View>
-        <View style={[styles.sectionHeader, landscape && { marginBottom: 4, minHeight: 40 }]}><View><Text style={[styles.sectionTitle, landscape && { fontSize: 11 }]}>MIXER AO VIVO · {state.tracks.length}/16</Text>{!landscape && <Text style={styles.sectionHint}>{state.tracks.length} pistas · deslize horizontalmente</Text>}</View><View style={styles.headerActions}><Pressable onPress={addTrack} disabled={state.tracks.length >= 16} hitSlop={5} accessibilityRole="button" accessibilityLabel="Adicionar pista" style={[styles.smallAction, landscape && { minHeight: 40, paddingVertical: 7, paddingHorizontal: 9 }, state.tracks.length >= 16 && { opacity: 0.45 }]}><Ionicons name="add-circle-outline" size={landscape ? 16 : 15} color={C.text} /><Text style={[styles.smallActionText, landscape && { fontSize: 10 }]}>Adicionar</Text></Pressable><Pressable onPress={saveCurrentScene} hitSlop={5} accessibilityRole="button" accessibilityLabel="Salvar cena" style={[styles.smallAction, landscape && { minHeight: 40, paddingVertical: 7, paddingHorizontal: 9 }]}><Ionicons name="save-outline" size={landscape ? 16 : 15} color={C.text} /><Text style={[styles.smallActionText, landscape && { fontSize: 10 }]}>Salvar cena</Text></Pressable><Pressable onPress={() => setState(s => ({ ...s, tracks: s.tracks.map(t => ({ ...t, muted: false, solo: false })) }))} hitSlop={5} accessibilityRole="button" accessibilityLabel="Desmutar todas as pistas" style={[styles.smallAction, landscape && { minHeight: 40, paddingVertical: 7, paddingHorizontal: 9 }]}><Ionicons name="volume-high-outline" size={landscape ? 16 : 15} color={C.text} /><Text style={[styles.smallActionText, landscape && { fontSize: 10 }]}>Desmutar</Text></Pressable></View></View>
+        <View style={[styles.sectionHeader, landscape && { marginBottom: 4, minHeight: 40 }]}><View><Text style={[styles.sectionTitle, landscape && { fontSize: 11 }]}>MIXER AO VIVO · {state.tracks.length}/16</Text>{!landscape && <Text style={styles.sectionHint}>{state.tracks.length} pistas · deslize horizontalmente</Text>}</View><View style={styles.headerActions}><Pressable onPress={addTrack} disabled={state.tracks.length >= MAX_TRACKS} hitSlop={5} accessibilityRole="button" accessibilityLabel="Adicionar pista" style={[styles.smallAction, landscape && { minHeight: 40, paddingVertical: 7, paddingHorizontal: 9 }, state.tracks.length >= MAX_TRACKS && { opacity: 0.45 }]}><Ionicons name="add-circle-outline" size={landscape ? 16 : 15} color={C.text} /><Text style={[styles.smallActionText, landscape && { fontSize: 10 }]}>Adicionar pista</Text></Pressable><Pressable onPress={() => openCreate("scene")} hitSlop={5} accessibilityRole="button" accessibilityLabel="Adicionar cena" style={[styles.smallAction, landscape && { minHeight: 40, paddingVertical: 7, paddingHorizontal: 9 }]}><Ionicons name="albums-outline" size={landscape ? 16 : 15} color={C.text} /><Text style={[styles.smallActionText, landscape && { fontSize: 10 }]}>Adicionar cena</Text></Pressable><Pressable onPress={saveCurrentScene} hitSlop={5} accessibilityRole="button" accessibilityLabel="Salvar cena" style={[styles.smallAction, landscape && { minHeight: 40, paddingVertical: 7, paddingHorizontal: 9 }]}><Ionicons name="save-outline" size={landscape ? 16 : 15} color={C.text} /><Text style={[styles.smallActionText, landscape && { fontSize: 10 }]}>Salvar cena</Text></Pressable><Pressable onPress={() => setState(s => ({ ...s, tracks: s.tracks.map(t => ({ ...t, muted: false, solo: false })) }))} hitSlop={5} accessibilityRole="button" accessibilityLabel="Desmutar todas as pistas" style={[styles.smallAction, landscape && { minHeight: 40, paddingVertical: 7, paddingHorizontal: 9 }]}><Ionicons name="volume-high-outline" size={landscape ? 16 : 15} color={C.text} /><Text style={[styles.smallActionText, landscape && { fontSize: 10 }]}>Desmutar</Text></Pressable></View></View>
         <ScrollView horizontal showsHorizontalScrollIndicator={false} style={landscape && { flex: 1, minHeight: 0 }} contentContainerStyle={[styles.stripsRow, landscape && { paddingBottom: 0, alignItems: "stretch", flexGrow: 1, minHeight: 0 }, { minWidth: tracksWidth }]}>{state.tracks.map((track, index) => <ChannelStrip key={track.id} track={track} index={index} width={compactStrip} compact={landscape} onChange={changes => updateTrack(track.id, changes)} onEdit={() => { setEditingTrack(track); }} onMidiEdit={() => setEditingTrack(track)} onSoundFont={() => { void openSoundFontLibrary(index); }} midiActivity={activeMidiTracks.includes(track.id)} onMove={direction => setState(current => ({ ...current, tracks: swapTracks(current.tracks, index, index + direction) }))} onRemove={() => removeTrack(track)} canRemove={state.tracks.length > 1} />)}</ScrollView>
         {!landscape && <View style={styles.helpPanel}><Ionicons name="information-circle-outline" size={18} color="#B98CFF" /><Text style={styles.helpText}>{Platform.OS === "web" ? "O botão TESTAR SOM toca um tom de teste no navegador. Isso permite testar o Preview lateral sem instalar; não verifica o motor Android, MIDI, SoundFonts ou latência." : "O módulo Android inicial usa AudioTrack e MIDI USB para teste de integração. A saída não é FluidSynth/Oboe, e suporte de palco/latência ainda precisa ser validado."}</Text></View>}
       </ScrollView>
@@ -456,7 +487,7 @@ export function TinPlayerApp() {
       {page === "Cenas" && <>
         <PageHeading title="Cenas" subtitle={`${perf?.name ?? "Performance"} · ${song?.name ?? "Música"}`} action="Nova cena" onAction={() => openCreate("scene")} />
         <View style={styles.songSelector}><Text style={styles.selectorLabel}>MÚSICA ATUAL</Text><Text style={styles.songSelectorTitle}>{song?.name ?? "Sem música"}</Text><Pressable onPress={() => openCreate("song")}><Text style={styles.linkText}>+ Nova música</Text></Pressable></View>
-        {song?.scenes.map((item, idx) => <Pressable key={item.id} onLongPress={() => { setInputName(item.name); setEditingSceneId(item.id); setModalKind("scene"); }} onPress={() => { setScene(item); setPage("Mixer"); }} style={[styles.listCard, item.id === state.activeSceneId && styles.listCardActive]}><View style={[styles.sceneNumber, { backgroundColor: item.id === state.activeSceneId ? C.violet : C.panel2 }]}><Text style={styles.sceneNumberText}>{String(idx + 1).padStart(2, "0")}</Text></View><View style={styles.listText}><Text style={styles.listTitle}>{item.name}</Text><Text style={styles.listSub}>{item.tracks.filter(t => !t.muted).slice(0, 3).map(t => t.instrument).join(" · ")} · {item.bpm} BPM</Text></View><Ionicons name={item.id === state.activeSceneId ? "checkmark-circle" : "chevron-forward"} size={21} color={item.id === state.activeSceneId ? C.green : C.muted} /></Pressable>)}
+        {song?.scenes.map((item, idx) => <View key={item.id} style={{ flexDirection: "row", alignItems: "center", gap: 6 }}><Pressable onLongPress={() => { setInputName(item.name); setEditingSceneId(item.id); setModalKind("scene"); }} onPress={() => { setScene(item); setPage("Mixer"); }} style={[styles.listCard, { flex: 1 }, item.id === state.activeSceneId && styles.listCardActive]}><View style={[styles.sceneNumber, { backgroundColor: item.id === state.activeSceneId ? C.violet : C.panel2 }]}><Text style={styles.sceneNumberText}>{String(idx + 1).padStart(2, "0")}</Text></View><View style={styles.listText}><Text style={styles.listTitle}>{item.name}</Text><Text style={styles.listSub}>{item.tracks.filter(t => !t.muted).slice(0, 3).map(t => t.instrument).join(" · ")} · {item.bpm} BPM</Text></View><Ionicons name={item.id === state.activeSceneId ? "checkmark-circle" : "chevron-forward"} size={21} color={item.id === state.activeSceneId ? C.green : C.muted} /></Pressable><Pressable onPress={() => { setMidiLearn({ trackId: item.id, control: "scene" }); setNotice(`Mova um CC ou envie Program Change para aprender a cena ${item.name}`); }} style={styles.filterChip}><Text style={styles.filterText}>{midiLearn?.trackId === item.id && midiLearn?.control === "scene" ? "AGUARDANDO…" : state.midiMappings[`${item.id}:scene`] ? "MIDI ✓" : "MIDI LEARN"}</Text></Pressable></View>)}
       </>}
       {page === "Performances" && <>
         <PageHeading title="Performances" subtitle="Organize músicas e cenas para cada apresentação" action="Nova performance" onAction={() => openCreate("performance")} />
@@ -479,7 +510,7 @@ export function TinPlayerApp() {
         <View style={styles.settingCard}><View style={styles.settingIcon}><Ionicons name="hardware-chip-outline" size={21} color={C.violet} /></View><View style={styles.listText}><Text style={styles.listTitle}>Motor de áudio Android</Text><Text style={styles.listSub}>{Platform.OS === "web" ? "Preview: tom via Web Audio; APK próprio exigido para AudioTrack" : engineStatus === "não iniciado" ? "Protótipo AudioTrack · sem SoundFont/Oboe" : engineStatus}</Text></View><Pressable onPress={() => { void playTestTone(); }} style={styles.filterChip}><Text style={styles.filterText}>TESTAR</Text></Pressable></View>
         <View style={styles.settingCard}><View style={styles.settingIcon}><Ionicons name="git-network-outline" size={21} color={C.violet} /></View><View style={styles.listText}><Text style={styles.listTitle}>Controladores MIDI</Text><Text style={styles.listSub}>{Platform.OS === "web" ? "MIDI físico exige APK Android" : `${connectedMidiIds.length} conectado(s) · ${midiDevices.length} encontrado(s) · ${midiCount} mensagem(ns)`}</Text></View><Pressable onPress={() => { void scanMidi(); }} style={styles.filterChip}><Text style={styles.filterText}>{scanningMidi ? "BUSCANDO" : "BUSCAR"}</Text></Pressable></View>
         {midiDevices.map(device => <View key={device.id} style={styles.listCard}><View style={styles.listText}><Text style={styles.listTitle}>{device.name}</Text><Text style={styles.listSub}>{device.manufacturer} {device.product} · {device.outputPorts} porta(s) de entrada para o app</Text></View>{connectedMidiIds.includes(device.id) ? <Pressable onPress={() => disconnectMidi(device.id)} style={styles.pendingPill}><Text style={styles.pendingText}>DESCONECTAR</Text></Pressable> : connectingMidiIds.includes(device.id) ? <View style={styles.pendingPill}><Text style={styles.pendingText}>CONECTANDO</Text></View> : <Pressable onPress={() => { void connectMidi(device); }} style={styles.confirmButton}><Text style={styles.confirmText}>CONECTAR</Text></Pressable>}</View>)}
-        <View style={styles.settingCard}><View style={styles.settingIcon}><Ionicons name="volume-high-outline" size={21} color={C.violet} /></View><View style={styles.listText}><Text style={styles.listTitle}>Volume master via MIDI</Text><Text style={styles.listSub}>{state.midiMasterVolumeCc === null ? "Controle MIDI desativado" : `Control Change CC ${state.midiMasterVolumeCc} · padrão CC 7`}</Text></View><Pressable onPress={() => patch({ midiMasterVolumeCc: state.midiMasterVolumeCc === null ? 7 : null })} style={styles.filterChip}><Text style={styles.filterText}>{state.midiMasterVolumeCc === null ? "ATIVAR" : "DESATIVAR"}</Text></Pressable></View>
+        <View style={styles.settingCard}><View style={styles.settingIcon}><Ionicons name="volume-high-outline" size={21} color={C.violet} /></View><View style={styles.listText}><Text style={styles.listTitle}>Volume master via MIDI</Text><Text style={styles.listSub}>{state.midiMappings["master:masterVolume"] ? `MIDI Learn · CC ${state.midiMappings["master:masterVolume"].cc}` : state.midiMasterVolumeCc === null ? "Controle MIDI desativado" : `Control Change CC ${state.midiMasterVolumeCc} · padrão CC 7`}</Text></View><Pressable onPress={() => { setMidiLearn({ trackId: "master", control: "masterVolume" }); setNotice("Mova um controle CC para aprender o volume master"); }} style={styles.filterChip}><Text style={styles.filterText}>{midiLearn?.trackId === "master" ? "AGUARDANDO…" : "APRENDER"}</Text></Pressable><Pressable onPress={() => patch({ midiMasterVolumeCc: state.midiMasterVolumeCc === null ? 7 : null, midiMappings: Object.fromEntries(Object.entries(state.midiMappings).filter(([key]) => key !== "master:masterVolume")) })} style={styles.filterChip}><Text style={styles.filterText}>{state.midiMasterVolumeCc === null ? "ATIVAR CC 7" : "DESATIVAR"}</Text></Pressable></View>
         {state.midiMasterVolumeCc !== null ? <MidiStepper label="CC de volume master" value={state.midiMasterVolumeCc} suffix="" min={0} max={127} onChange={midiMasterVolumeCc => patch({ midiMasterVolumeCc })} /> : null}
         <View style={styles.settingCard}><View style={styles.settingIcon}><Ionicons name="save-outline" size={21} color={C.green} /></View><View style={styles.listText}><Text style={styles.listTitle}>Sessão e cenas</Text><Text style={styles.listSub}>Salvas localmente neste dispositivo</Text></View><View style={styles.readyPill}><Text style={styles.readyText}>ATIVO</Text></View></View>
         <Pressable onPress={() => { setState(createDefaultState()); setNotice("Sessão de demonstração restaurada"); }} style={styles.outlineAction}><Ionicons name="refresh" size={18} color={C.violet} /><Text style={styles.linkText}>Restaurar sessão demonstrativa</Text></Pressable>
@@ -494,7 +525,7 @@ export function TinPlayerApp() {
         <ScrollView style={styles.editorScroll} keyboardShouldPersistTaps="handled">
           <Text style={styles.selectorLabel}>NOME DA PISTA</Text>
           <TextInput value={editingTrack?.name ?? ""} onChangeText={v => setEditingTrack(current => current ? { ...current, name: v } : current)} placeholder="Nome da pista" placeholderTextColor="#777C8B" style={styles.nameInput} />
-          <Text style={styles.selectorLabel}>MIDI LEARN · escolha uma função e mova um controle físico</Text>{(["volume", "pan", "reverb", "delay"] as const).map(control => <Pressable key={control} onPress={() => { if (editingTrack) { setMidiLearn({ trackId: editingTrack.id, control }); setNotice(`Mova um controle MIDI para aprender ${control}`); } }} style={styles.filterChip}><Text style={styles.filterText}>{midiLearn?.trackId === editingTrack?.id && midiLearn?.control === control ? "AGUARDANDO MIDI…" : `Aprender ${control.toUpperCase()}`}</Text></Pressable>)}
+          <Text style={styles.selectorLabel}>MIDI LEARN · escolha uma função e mova um controle físico</Text>{(["volume", "pan", "reverb", "delay", "solo", "mute"] as MidiLearnControl[]).map(control => { const mapping = editingTrack ? state.midiMappings[`${editingTrack.id}:${control}`] : undefined; return <Pressable key={control} onPress={() => { if (editingTrack) { setMidiLearn({ trackId: editingTrack.id, control }); setNotice(`Mova um controle MIDI para aprender ${control}`); } }} style={styles.filterChip}><Text style={styles.filterText}>{midiLearn?.trackId === editingTrack?.id && midiLearn?.control === control ? "AGUARDANDO MIDI…" : mapping ? `${control.toUpperCase()} · CC ${mapping.cc}` : `Aprender ${control.toUpperCase()}`}</Text></Pressable>; })}
           <Pressable onPress={() => setEditingTrack(current => current ? { ...current, midiEnabled: !current.midiEnabled } : current)} style={[styles.midiToggle, editingTrack?.midiEnabled && styles.filterChipActive]}><Text style={styles.filterText}>{editingTrack?.midiEnabled ? "MIDI ATIVO NESTA PISTA" : "MIDI DESATIVADO"}</Text></Pressable>
           <Text style={styles.selectorLabel}>CONTROLADOR DE ENTRADA MIDI</Text>
           <View style={{ gap: 6, marginVertical: 8 }}>

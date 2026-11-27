@@ -1,5 +1,5 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
-import { createDefaultState, createDefaultTracks, type Performance, type Scene, type Song, type TinPlayerState, type Track } from "./model";
+import { createDefaultState, createDefaultTracks, MAX_TRACKS, MIN_TRACKS, type Performance, type Scene, type Song, type TinPlayerState, type Track } from "./model";
 
 const STORAGE_KEY = "tinplayer.session.v1";
 
@@ -34,9 +34,10 @@ function migrateTrack(candidate: Partial<Track> | undefined, index: number): Tra
 }
 
 function migrateScene(scene: Scene): Scene {
+  const tracks = Array.isArray(scene.tracks) ? scene.tracks.slice(0, MAX_TRACKS).map((track, index) => migrateTrack(track, index)) : createDefaultTracks();
   return {
     ...scene,
-    tracks: Array.isArray(scene.tracks) ? scene.tracks.map((track, index) => migrateTrack(track, index)) : createDefaultTracks(),
+    tracks: tracks.length >= MIN_TRACKS ? tracks : createDefaultTracks(),
   };
 }
 
@@ -57,7 +58,7 @@ export async function loadTinPlayerState(): Promise<TinPlayerState> {
     const raw = await AsyncStorage.getItem(STORAGE_KEY);
     if (!raw) return createDefaultState();
     const parsed = JSON.parse(raw) as Partial<TinPlayerState>;
-    if (!Array.isArray(parsed.performances) || !Array.isArray(parsed.tracks) || parsed.tracks.length !== 10) {
+    if (!Array.isArray(parsed.performances) || !Array.isArray(parsed.tracks) || parsed.tracks.length < MIN_TRACKS || parsed.tracks.length > MAX_TRACKS) {
       return createDefaultState();
     }
     return {

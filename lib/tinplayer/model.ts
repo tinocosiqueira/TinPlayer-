@@ -31,6 +31,8 @@ export type Scene = {
 
 export type Song = { id: string; name: string; scenes: Scene[] };
 export type Performance = { id: string; name: string; songs: Song[] };
+export type MidiLearnControl = "volume" | "pan" | "reverb" | "delay" | "solo" | "mute" | "masterVolume" | "scene";
+export type MidiMapping = { cc: number; channel: number; trackId: string; control: MidiLearnControl; kind?: "cc" | "program" };
 
 export type TinPlayerState = {
   performances: Performance[];
@@ -42,9 +44,12 @@ export type TinPlayerState = {
   masterVolume: number;
   midiMasterVolumeCc: number | null;
   isPlaying: boolean;
-  midiMappings: Record<string, { cc: number; channel: number; trackId: string; control: "volume" | "pan" | "reverb" | "delay" }>;
+  midiMappings: Record<string, MidiMapping>;
   favorites: string[];
 };
+
+export const MIN_TRACKS = 1;
+export const MAX_TRACKS = 16;
 
 export const trackColors = ["#9333EA", "#2563EB", "#0D9488", "#4D9B45", "#E87918", "#7C6BA4", "#64748B", "#168B91", "#CF4F88", "#A37432"];
 
