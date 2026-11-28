@@ -467,6 +467,28 @@ export function TinPlayerApp() {
     if (Platform.OS === "web") { if (window.confirm(prompt)) remove(); }
     else Alert.alert("Excluir performance", prompt, [{ text: "Cancelar", style: "cancel" }, { text: "Excluir", style: "destructive", onPress: remove }]);
   };
+  const removeSong = () => {
+    if (!perf || !song) return;
+    if (perf.songs.length <= 1) { setNotice("Mantenha ao menos uma música nesta performance"); return; }
+    const remaining = perf.songs.filter(item => item.id !== song.id);
+    const nextSong = remaining[Math.min(perf.songs.findIndex(item => item.id === song.id), remaining.length - 1)];
+    const nextScene = nextSong.scenes[0];
+    const sceneIds = new Set(song.scenes.map(item => item.id));
+    const remove = () => {
+      setState(current => ({ ...current,
+        performances: current.performances.map(item => item.id !== perf.id ? item : { ...item, songs: remaining }),
+        activeSongId: nextSong.id, activeSceneId: nextScene.id,
+        tracks: nextScene.tracks.map(track => ({ ...track, eq: { ...track.eq }, fx: { ...track.fx } })),
+        bpm: nextScene.bpm, masterVolume: nextScene.masterVolume, isPlaying: false,
+        midiMappings: Object.fromEntries(Object.entries(current.midiMappings).filter(([, mapping]) => !(mapping.control === "scene" && sceneIds.has(mapping.trackId)))),
+      }));
+      if (midiLearn && sceneIds.has(midiLearn.trackId)) setMidiLearn(null);
+      setNotice(`Música excluída; ativa agora: ${nextSong.name}`);
+    };
+    const prompt = `Excluir a música “${song.name}” e todas as suas cenas? Essa ação não pode ser desfeita.`;
+    if (Platform.OS === "web") { if (window.confirm(prompt)) remove(); }
+    else Alert.alert("Excluir música", prompt, [{ text: "Cancelar", style: "cancel" }, { text: "Excluir", style: "destructive", onPress: remove }]);
+  };
   const createItem = () => {
     const name = inputName.trim(); if (!name) { setNotice("Digite um nome para a performance"); return; }
     if (editingPerformanceId && modalKind === "performance") { patch({ performances: state.performances.map(item => item.id === editingPerformanceId ? { ...item, name } : item) }); setEditingPerformanceId(null); setModalKind(null); setNotice("Performance renomeada"); return; }
@@ -488,6 +510,11 @@ export function TinPlayerApp() {
   const activatePerformance = (item: Performance) => {
     const firstSong = item.songs[0]; const firstScene = firstSong?.scenes[0];
     setState(current => ({ ...current, activePerformanceId: item.id, activeSongId: firstSong?.id ?? "", activeSceneId: firstScene?.id ?? "", tracks: firstScene?.tracks ?? current.tracks, bpm: firstScene?.bpm ?? current.bpm, masterVolume: firstScene?.masterVolume ?? current.masterVolume })); setPage("Mixer");
+  };
+  const activateSong = (item: NonNullable<typeof song>) => {
+    const firstScene = item.scenes[0];
+    if (!perf || !firstScene) return;
+    setState(current => ({ ...current, activePerformanceId: perf.id, activeSongId: item.id, activeSceneId: firstScene.id, tracks: firstScene.tracks.map(track => ({ ...track, eq: { ...track.eq }, fx: { ...track.fx } })), bpm: firstScene.bpm, masterVolume: firstScene.masterVolume, isPlaying: false }));
   };
   const adjustBpm = (by: number) => patch({ bpm: Math.max(40, Math.min(240, state.bpm + by)) });
   const tracksWidth = landscape
@@ -522,7 +549,7 @@ export function TinPlayerApp() {
     </> : <ScrollView style={styles.pageScroll} contentContainerStyle={styles.pageContent}>
       {page === "Cenas" && <>
         <PageHeading title="Cenas" subtitle={`${perf?.name ?? "Performance"} · ${song?.name ?? "Música"}`} action="Nova cena" onAction={() => openCreate("scene")} />
-        <View style={styles.songSelector}><Text style={styles.selectorLabel}>MÚSICA ATUAL</Text><Text style={styles.songSelectorTitle}>{song?.name ?? "Sem música"}</Text><Pressable onPress={() => openCreate("song")}><Text style={styles.linkText}>+ Nova música</Text></Pressable></View>
+        <View style={styles.songSelector}><Text style={styles.selectorLabel}>MÚSICAS DA PERFORMANCE</Text><ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ flexDirection: "row", gap: 7, paddingVertical: 9 }}>{perf?.songs.map(item => <Pressable key={item.id} onPress={() => activateSong(item)} style={[styles.filterChip, item.id === song?.id && styles.filterChipActive]}><Text style={[styles.filterText, item.id === song?.id && { color: "white" }]}>{item.name}</Text></Pressable>)}</ScrollView><View style={{ flexDirection: "row", gap: 14, alignItems: "center", justifyContent: "space-between" }}><Pressable onPress={() => openCreate("song")}><Text style={styles.linkText}>+ Nova música</Text></Pressable><Pressable onPress={removeSong} disabled={!song || (perf?.songs.length ?? 0) <= 1} accessibilityRole="button" accessibilityLabel={`Excluir música ${song?.name ?? "atual"}`} style={{ flexDirection: "row", alignItems: "center", gap: 5, opacity: (perf?.songs.length ?? 0) <= 1 ? 0.4 : 1 }}><Ionicons name="trash-outline" size={15} color={C.red} /><Text style={{ color: C.red, fontSize: 11, fontWeight: "700" }}>Excluir música atual</Text></Pressable></View></View>
         {song?.scenes.map((item, idx) => <View key={item.id} style={{ flexDirection: "row", alignItems: "center", gap: 6 }}><Pressable onLongPress={() => { setInputName(item.name); setEditingSceneId(item.id); setModalKind("scene"); }} onPress={() => { setScene(item); setPage("Mixer"); }} style={[styles.listCard, { flex: 1 }, item.id === state.activeSceneId && styles.listCardActive]}><View style={[styles.sceneNumber, { backgroundColor: item.id === state.activeSceneId ? C.violet : C.panel2 }]}><Text style={styles.sceneNumberText}>{String(idx + 1).padStart(2, "0")}</Text></View><View style={styles.listText}><Text style={styles.listTitle}>{item.name}</Text><Text style={styles.listSub}>{item.tracks.filter(t => !t.muted).slice(0, 3).map(t => t.instrument).join(" · ")} · {item.bpm} BPM</Text></View><Ionicons name={item.id === state.activeSceneId ? "checkmark-circle" : "chevron-forward"} size={21} color={item.id === state.activeSceneId ? C.green : C.muted} /></Pressable><Pressable onPress={() => { setMidiLearn({ trackId: item.id, control: "scene" }); setNotice(`Mova um CC ou envie Program Change para aprender a cena ${item.name}`); }} style={styles.filterChip}><Text style={styles.filterText}>{midiLearn?.trackId === item.id && midiLearn?.control === "scene" ? "AGUARDANDO…" : state.midiMappings[`${item.id}:scene`] ? "MIDI ✓" : "MIDI LEARN"}</Text></Pressable><Pressable onPress={() => removeScene(item)} disabled={song.scenes.length <= 1} accessibilityRole="button" accessibilityLabel={`Excluir cena ${item.name}`} style={[styles.iconButton, song.scenes.length <= 1 && { opacity: 0.4 }]}><Ionicons name="trash-outline" size={17} color={C.red} /></Pressable></View>)}
       </>}
       {page === "Performances" && <>
@@ -538,6 +565,18 @@ export function TinPlayerApp() {
       </>}
       {page === "Configurações" && <>
         <PageHeading title="Configurações" subtitle="Estado dos módulos e preferências locais" />
+        <View style={[styles.songSelector, { marginBottom: 12 }]}>
+          <Text style={styles.listTitle}>Ajuda rápida do TinPlayer</Text>
+          <Text style={[styles.listSub, { marginBottom: 10 }]}>Resumo das ações principais para preparar e usar o app ao vivo.</Text>
+          <HelpTopic title="Inserir e reproduzir sons" text="No Mixer, toque em Escolher SF2/SF3 na pista desejada para selecionar um banco da biblioteca ou importar um arquivo .sf2/.sf3; o banco fica associado à pista. Para tocar, conecte o controlador em Configurações > Controladores MIDI e habilite/configure MIDI na pista. Importante: o estado do Motor de áudio Android abaixo informa os recursos disponíveis; nesta versão, o AudioTrack ainda é um protótipo e não reproduz bancos SoundFont nativamente." />
+          <HelpTopic title="Performances" text="Em Performances, toque Nova performance para criar. Use o lápis para renomear e a lixeira para excluir; confirme a exclusão. O app mantém ao menos uma performance." />
+          <HelpTopic title="Músicas" text="Em Cenas, escolha uma música nos botões da performance ou toque + Nova música. Use Excluir música atual para removê-la e suas cenas; confirme a ação. É necessário manter ao menos uma música na performance." />
+          <HelpTopic title="Cenas e sessão" text="Na página Cenas, crie cenas, selecione-as ou exclua-as pela lixeira. O app protege a última cena da música. Toque Salvar cena no Mixer para gravar alterações de pistas, BPM e volume master; as configurações ficam salvas localmente." />
+          <View style={{ borderTopWidth: 1, borderTopColor: C.line, marginTop: 10, paddingTop: 12 }}>
+            <Text style={styles.listTitle}>Criado por Eduardo Tinoco</Text>
+            <Pressable onPress={() => { void Linking.openURL("mailto:Tinocoapp@gmail.com"); }} accessibilityRole="link" accessibilityLabel="Enviar e-mail para o suporte Tinocoapp@gmail.com"><Text style={[styles.linkText, { marginTop: 5 }]}>Suporte: Tinocoapp@gmail.com</Text></Pressable>
+          </View>
+        </View>
         <View style={styles.settingCard}><View style={styles.settingIcon}><Ionicons name="sunny-outline" size={21} color={C.green} /></View><View style={styles.listText}><Text style={styles.listTitle}>Tela sempre ligada</Text><Text style={styles.listSub}>Ativa enquanto o TinPlayer está aberto; o Android não exige permissão adicional para isso.</Text></View><View style={styles.readyPill}><Text style={styles.readyText}>ATIVA</Text></View></View>
         {Platform.OS === "android" ? <>
           <View style={styles.settingCard}><View style={styles.settingIcon}><Ionicons name="notifications-outline" size={21} color={C.violet} /></View><View style={styles.listText}><Text style={styles.listTitle}>Ícone persistente</Text><Text style={styles.listSub}>{notificationAllowed ? "Notificação TinPlayer ativo autorizada" : "Permissão de notificações não concedida"}</Text></View><Pressable onPress={async () => { let result = await Notifications.requestPermissionsAsync(); setNotificationAllowed(result.granted); if (!result.granted) await Linking.openSettings(); }} style={styles.filterChip}><Text style={styles.filterText}>{notificationAllowed ? "ATIVO" : "PERMITIR"}</Text></Pressable></View>
@@ -593,6 +632,10 @@ export function TinPlayerApp() {
       </View></View>
     </Modal>
   </View>;
+}
+
+function HelpTopic({ title, text }: { title: string; text: string }) {
+  return <View style={{ marginTop: 9 }}><Text style={{ color: C.text, fontSize: 11, fontWeight: "800", marginBottom: 3 }}>{title}</Text><Text style={{ color: C.muted, fontSize: 10, lineHeight: 15 }}>{text}</Text></View>;
 }
 
 function PageHeading({ title, subtitle, action, onAction }: { title: string; subtitle: string; action?: string; onAction?: () => void }) {
