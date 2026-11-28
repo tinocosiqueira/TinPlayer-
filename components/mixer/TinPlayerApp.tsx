@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ActivityIndicator, Alert, AppState, Linking, Modal, Platform, Pressable, ScrollView, StatusBar, StyleSheet, Text, TextInput, useWindowDimensions, View } from "react-native";
+import { ActivityIndicator, Alert, AppState, BackHandler, Linking, Modal, Platform, Pressable, ScrollView, StatusBar, StyleSheet, Text, TextInput, useWindowDimensions, View } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { ChannelStrip } from "@/components/mixer/ChannelStrip";
 import { clamp, createDefaultState, createTrack, MAX_TRACKS, MIN_TRACKS, type MidiLearnControl, type Performance, type Scene, type TinPlayerState, type Track, swapTracks } from "@/lib/tinplayer/model";
@@ -60,6 +60,24 @@ export function TinPlayerApp() {
   const [libraryTarget, setLibraryTarget] = useState(0);
   const [editingSceneId, setEditingSceneId] = useState<string | null>(null);
   const [editingPerformanceId, setEditingPerformanceId] = useState<string | null>(null);
+  useEffect(() => {
+    if (Platform.OS !== "android") return;
+    const subscription = BackHandler.addEventListener("hardwareBackPress", () => {
+      Alert.alert("Sair do TinPlayer?", "Deseja encerrar o aplicativo?", [
+        { text: "Não", style: "cancel", onPress: () => setPage("Mixer") },
+        { text: "Sim, sair", style: "destructive", onPress: () => {
+          tinPlayerNative.setDoNotDisturbEnabled(false);
+          tinPlayerNative.stopAudio();
+          void Promise.all([
+            Notifications.cancelAllScheduledNotificationsAsync(),
+            Notifications.dismissAllNotificationsAsync(),
+          ]).catch(() => {}).finally(() => BackHandler.exitApp());
+        } },
+      ]);
+      return true;
+    });
+    return () => subscription.remove();
+  }, []);
   const compactStrip = landscape
     ? width >= 1300 ? Math.min(136, Math.max(112, (width - 155) / 10)) : 112
     : width >= 1300 ? Math.max(124, Math.min(158, (width - 110) / 10)) : 145;

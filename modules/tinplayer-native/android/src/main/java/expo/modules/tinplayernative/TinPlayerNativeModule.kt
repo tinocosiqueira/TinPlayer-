@@ -227,6 +227,7 @@ private class MidiStreamParser(private val onChannelMessage: (Int, Int, Int, Lon
 
 class TinPlayerNativeModule : Module() {
   private var previousInterruptionFilter: Int? = null
+  private var previousNotificationPolicy: NotificationManager.Policy? = null
   private var dndAppliedByTinPlayer = false
 
   private fun soundFontDirectory(context: Context) = File(context.filesDir, "soundfonts").apply { mkdirs() }
@@ -356,12 +357,23 @@ class TinPlayerNativeModule : Module() {
       val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
       if (!manager.isNotificationPolicyAccessGranted) return@Function false
       if (enabled) {
-        if (!dndAppliedByTinPlayer) previousInterruptionFilter = manager.currentInterruptionFilter
-        manager.setInterruptionFilter(NotificationManager.INTERRUPTION_FILTER_NONE)
+        if (!dndAppliedByTinPlayer) {
+          previousInterruptionFilter = manager.currentInterruptionFilter
+          previousNotificationPolicy = manager.notificationPolicy
+        }
+        // Allow media while no calls, messages, alarms, or other notifications can interrupt.
+        manager.setNotificationPolicy(NotificationManager.Policy(
+          NotificationManager.Policy.PRIORITY_CATEGORY_MEDIA,
+          0,
+          0
+        ))
+        manager.setInterruptionFilter(NotificationManager.INTERRUPTION_FILTER_PRIORITY)
         dndAppliedByTinPlayer = true
       } else if (dndAppliedByTinPlayer) {
+        previousNotificationPolicy?.let { manager.setNotificationPolicy(it) }
         manager.setInterruptionFilter(previousInterruptionFilter ?: NotificationManager.INTERRUPTION_FILTER_ALL)
         previousInterruptionFilter = null
+        previousNotificationPolicy = null
         dndAppliedByTinPlayer = false
       }
       true
@@ -381,10 +393,12 @@ class TinPlayerNativeModule : Module() {
       if (dndAppliedByTinPlayer && context != null) {
         val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         if (manager.isNotificationPolicyAccessGranted) {
+          previousNotificationPolicy?.let { manager.setNotificationPolicy(it) }
           manager.setInterruptionFilter(previousInterruptionFilter ?: NotificationManager.INTERRUPTION_FILTER_ALL)
         }
         dndAppliedByTinPlayer = false
         previousInterruptionFilter = null
+        previousNotificationPolicy = null
       }
       midiManager?.unregisterDeviceCallback(deviceListener)
       openPorts.values.forEach { it.close() }
