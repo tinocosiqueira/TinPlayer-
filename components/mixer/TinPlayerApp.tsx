@@ -420,6 +420,27 @@ export function TinPlayerApp() {
   };
   const updateTrack = (id: string, changes: Partial<Track>) => setState(current => ({ ...current, tracks: current.tracks.map(t => t.id === id ? { ...t, ...changes } : t) }));
   const setScene = (next: Scene) => setState(current => ({ ...current, activeSceneId: next.id, tracks: next.tracks.map(t => ({ ...t, eq: { ...t.eq }, fx: { ...t.fx } })), bpm: next.bpm, masterVolume: next.masterVolume, isPlaying: false }));
+  const removeScene = (item: Scene) => {
+    if (!perf || !song) return;
+    if (song.scenes.length <= 1) { setNotice("Mantenha ao menos uma cena nesta música"); return; }
+    const remove = () => {
+      const wasActive = perf.id === state.activePerformanceId && song.id === state.activeSongId && item.id === state.activeSceneId;
+      const remaining = song.scenes.filter(candidate => candidate.id !== item.id);
+      const nextIndex = Math.min(song.scenes.findIndex(candidate => candidate.id === item.id), remaining.length - 1);
+      const next = remaining[nextIndex];
+      setState(current => ({
+        ...current,
+        performances: current.performances.map(performance => performance.id !== perf.id ? performance : { ...performance, songs: performance.songs.map(currentSong => currentSong.id !== song.id ? currentSong : { ...currentSong, scenes: remaining }) }),
+        ...(wasActive ? { activeSceneId: next.id, tracks: next.tracks.map(track => ({ ...track, eq: { ...track.eq }, fx: { ...track.fx } })), bpm: next.bpm, masterVolume: next.masterVolume, isPlaying: false } : {}),
+        midiMappings: Object.fromEntries(Object.entries(current.midiMappings).filter(([, mapping]) => !(mapping.control === "scene" && mapping.trackId === item.id))),
+      }));
+      if (midiLearn?.trackId === item.id) setMidiLearn(null);
+      setNotice(wasActive ? `Cena excluída; ativa agora: ${next.name}` : "Cena excluída");
+    };
+    const prompt = `Excluir a cena “${item.name}” da música “${song.name}”? Essa ação não pode ser desfeita.`;
+    if (Platform.OS === "web") { if (window.confirm(prompt)) remove(); }
+    else Alert.alert("Excluir cena", prompt, [{ text: "Cancelar", style: "cancel" }, { text: "Excluir", style: "destructive", onPress: remove }]);
+  };
   const saveCurrentScene = () => {
     if (!perf || !song || !scene) return;
     const updatedScene = { ...scene, bpm: state.bpm, tracks: state.tracks.map(t => ({ ...t, eq: { ...t.eq }, fx: { ...t.fx } })), masterVolume: state.masterVolume };
@@ -502,7 +523,7 @@ export function TinPlayerApp() {
       {page === "Cenas" && <>
         <PageHeading title="Cenas" subtitle={`${perf?.name ?? "Performance"} · ${song?.name ?? "Música"}`} action="Nova cena" onAction={() => openCreate("scene")} />
         <View style={styles.songSelector}><Text style={styles.selectorLabel}>MÚSICA ATUAL</Text><Text style={styles.songSelectorTitle}>{song?.name ?? "Sem música"}</Text><Pressable onPress={() => openCreate("song")}><Text style={styles.linkText}>+ Nova música</Text></Pressable></View>
-        {song?.scenes.map((item, idx) => <View key={item.id} style={{ flexDirection: "row", alignItems: "center", gap: 6 }}><Pressable onLongPress={() => { setInputName(item.name); setEditingSceneId(item.id); setModalKind("scene"); }} onPress={() => { setScene(item); setPage("Mixer"); }} style={[styles.listCard, { flex: 1 }, item.id === state.activeSceneId && styles.listCardActive]}><View style={[styles.sceneNumber, { backgroundColor: item.id === state.activeSceneId ? C.violet : C.panel2 }]}><Text style={styles.sceneNumberText}>{String(idx + 1).padStart(2, "0")}</Text></View><View style={styles.listText}><Text style={styles.listTitle}>{item.name}</Text><Text style={styles.listSub}>{item.tracks.filter(t => !t.muted).slice(0, 3).map(t => t.instrument).join(" · ")} · {item.bpm} BPM</Text></View><Ionicons name={item.id === state.activeSceneId ? "checkmark-circle" : "chevron-forward"} size={21} color={item.id === state.activeSceneId ? C.green : C.muted} /></Pressable><Pressable onPress={() => { setMidiLearn({ trackId: item.id, control: "scene" }); setNotice(`Mova um CC ou envie Program Change para aprender a cena ${item.name}`); }} style={styles.filterChip}><Text style={styles.filterText}>{midiLearn?.trackId === item.id && midiLearn?.control === "scene" ? "AGUARDANDO…" : state.midiMappings[`${item.id}:scene`] ? "MIDI ✓" : "MIDI LEARN"}</Text></Pressable></View>)}
+        {song?.scenes.map((item, idx) => <View key={item.id} style={{ flexDirection: "row", alignItems: "center", gap: 6 }}><Pressable onLongPress={() => { setInputName(item.name); setEditingSceneId(item.id); setModalKind("scene"); }} onPress={() => { setScene(item); setPage("Mixer"); }} style={[styles.listCard, { flex: 1 }, item.id === state.activeSceneId && styles.listCardActive]}><View style={[styles.sceneNumber, { backgroundColor: item.id === state.activeSceneId ? C.violet : C.panel2 }]}><Text style={styles.sceneNumberText}>{String(idx + 1).padStart(2, "0")}</Text></View><View style={styles.listText}><Text style={styles.listTitle}>{item.name}</Text><Text style={styles.listSub}>{item.tracks.filter(t => !t.muted).slice(0, 3).map(t => t.instrument).join(" · ")} · {item.bpm} BPM</Text></View><Ionicons name={item.id === state.activeSceneId ? "checkmark-circle" : "chevron-forward"} size={21} color={item.id === state.activeSceneId ? C.green : C.muted} /></Pressable><Pressable onPress={() => { setMidiLearn({ trackId: item.id, control: "scene" }); setNotice(`Mova um CC ou envie Program Change para aprender a cena ${item.name}`); }} style={styles.filterChip}><Text style={styles.filterText}>{midiLearn?.trackId === item.id && midiLearn?.control === "scene" ? "AGUARDANDO…" : state.midiMappings[`${item.id}:scene`] ? "MIDI ✓" : "MIDI LEARN"}</Text></Pressable><Pressable onPress={() => removeScene(item)} disabled={song.scenes.length <= 1} accessibilityRole="button" accessibilityLabel={`Excluir cena ${item.name}`} style={[styles.iconButton, song.scenes.length <= 1 && { opacity: 0.4 }]}><Ionicons name="trash-outline" size={17} color={C.red} /></Pressable></View>)}
       </>}
       {page === "Performances" && <>
         <PageHeading title="Performances" subtitle="Organize músicas e cenas para cada apresentação" action="Nova performance" onAction={() => openCreate("performance")} />
