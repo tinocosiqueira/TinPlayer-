@@ -149,8 +149,15 @@ export function TinPlayerApp() {
     if (Platform.OS !== "android") return;
     let alive = true;
     let notificationId: string | null = null;
+    let initialCleanupDone = false;
     const ensureNotification = async () => {
       try {
+        if (!initialCleanupDone) {
+          initialCleanupDone = true;
+          // Limpa notificações antigas que possam ter sobrevivido a um encerramento forçado.
+          await Notifications.cancelAllScheduledNotificationsAsync();
+          await Notifications.dismissAllNotificationsAsync();
+        }
         await Notifications.setNotificationChannelAsync("tinplayer-live", { name: "TinPlayer em uso", importance: Notifications.AndroidImportance.LOW, vibrationPattern: [], enableVibrate: false, enableLights: false, showBadge: false });
         let permission = await Notifications.getPermissionsAsync();
         if (!permission.granted && permission.status === "undetermined") permission = await Notifications.requestPermissionsAsync();
@@ -162,8 +169,34 @@ export function TinPlayerApp() {
       } catch { setNotificationResolved(true); /* Permissão de notificações pode estar desativada pelo usuário. */ }
     };
     void ensureNotification();
-    const subscription = AppState.addEventListener("change", next => { if (next === "active") void ensureNotification(); });
-    return () => { alive = false; subscription.remove(); if (notificationId) void Notifications.dismissNotificationAsync(notificationId).catch(() => {}); };
+    const subscription = AppState.addEventListener("change", next => {
+      if (next === "active") { void ensureNotification(); return; }
+      // O app deixa a sessão de palco ao sair do primeiro plano: restaura o filtro do sistema.
+      if (next === "background" || next === "inactive") {
+        const staleId = notificationId;
+        notificationId = null;
+        if (staleId) {
+          void Notifications.cancelScheduledNotificationAsync(staleId).catch(() => {});
+          void Notifications.dismissNotificationAsync(staleId).catch(() => {});
+        }
+        void Notifications.dismissAllNotificationsAsync().catch(() => {});
+        if (tinPlayerNative.isAvailable) {
+          tinPlayerNative.setDoNotDisturbEnabled(false);
+          setDoNotDisturbActive(false);
+        }
+      }
+    });
+    return () => {
+      alive = false;
+      subscription.remove();
+      const staleId = notificationId;
+      if (staleId) {
+        void Notifications.cancelScheduledNotificationAsync(staleId).catch(() => {});
+        void Notifications.dismissNotificationAsync(staleId).catch(() => {});
+      }
+      void Notifications.dismissAllNotificationsAsync().catch(() => {});
+      if (tinPlayerNative.isAvailable) tinPlayerNative.setDoNotDisturbEnabled(false);
+    };
   }, []);
   useEffect(() => {
     if (Platform.OS !== "android" || !tinPlayerNative.isAvailable || !notificationResolved) return;
