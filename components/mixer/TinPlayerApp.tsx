@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ActivityIndicator, Alert, AppState, BackHandler, Linking, Modal, Platform, Pressable, ScrollView, StatusBar, StyleSheet, Text, TextInput, useWindowDimensions, View } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { ChannelStrip } from "@/components/mixer/ChannelStrip";
-import { clamp, createDefaultState, createTrack, MAX_TRACKS, MIN_TRACKS, type MidiLearnControl, type Performance, type Scene, type TinPlayerState, type Track, swapTracks } from "@/lib/tinplayer/model";
+import { clamp, cloneTrack, createDefaultState, createTrack, MAX_TRACKS, MIN_TRACKS, type MidiLearnControl, type Performance, type Scene, type TinPlayerState, type Track, swapTracks } from "@/lib/tinplayer/model";
 import { loadTinPlayerState, saveTinPlayerState } from "@/lib/tinplayer/persistence";
 import { playPreviewTestTone } from "@/lib/tinplayer/audioPreview";
 import { tinPlayerNative, type AudioDiagnostics, type MidiDeviceInfo, type SoundFontEntry } from "tinplayer-native";
@@ -273,7 +273,7 @@ export function TinPlayerApp() {
         for (const performance of state.performances) for (const song of performance.songs) {
           const target = song.scenes.find(item => item.id === sceneId);
           if (target) {
-            setState(current => ({ ...current, activePerformanceId: performance.id, activeSongId: song.id, activeSceneId: target.id, tracks: target.tracks.map(t => ({ ...t, eq: { ...t.eq }, fx: { ...t.fx } })), bpm: target.bpm, masterVolume: target.masterVolume, isPlaying: false }));
+            setState(current => ({ ...current, activePerformanceId: performance.id, activeSongId: song.id, activeSceneId: target.id, tracks: target.tracks.map(cloneTrack), bpm: target.bpm, masterVolume: target.masterVolume, isPlaying: false }));
             setPage("Mixer"); return;
           }
         }
@@ -288,7 +288,7 @@ export function TinPlayerApp() {
             if (track.id !== mapping.trackId) return track;
             if (mapping.control === "volume") return { ...track, volume: value };
             if (mapping.control === "pan") return { ...track, pan: Math.round(message.data2 * 200 / 127) - 100 };
-            if (mapping.control === "reverb" || mapping.control === "delay") return { ...track, fx: { ...track.fx, [mapping.control]: value } };
+            if (mapping.control === "reverb" || mapping.control === "delay") return { ...track, fx: { ...track.fx, [mapping.control]: { ...track.fx[mapping.control], amount: value } } };
             if (mapping.control === "solo") return { ...track, solo: message.data2 >= 64 };
             if (mapping.control === "mute") return { ...track, muted: message.data2 >= 64 };
             return track;
@@ -339,8 +339,8 @@ export function TinPlayerApp() {
       const deviceId = track.midiDeviceKey === null ? -1 : selectedDevice?.id ?? -2;
       tinPlayerNative.configureTrackMidi(index, track.midiEnabled, track.midiChannel, track.octaveShift, track.midiLowNote, track.midiHighNote, track.pitchBendRange, deviceId);
     });
-    const averageReverb = state.tracks.length ? state.tracks.reduce((sum, track) => sum + track.fx.reverb, 0) / state.tracks.length : 0;
-    tinPlayerNative.configureEffects(averageReverb / 100, 0);
+    // The current FluidSynth bridge has global effects; do not flatten independent track settings into a misleading average.
+    tinPlayerNative.configureEffects(0, 0);
   }, [ready, state.tracks, midiDevices]);
   useEffect(() => {
     if (!ready || Platform.OS === "web" || !tinPlayerNative.isAvailable) return;
@@ -508,7 +508,7 @@ export function TinPlayerApp() {
     }
   };
   const updateTrack = (id: string, changes: Partial<Track>) => setState(current => ({ ...current, tracks: current.tracks.map(t => t.id === id ? { ...t, ...changes } : t) }));
-  const setScene = (next: Scene) => setState(current => ({ ...current, activeSceneId: next.id, tracks: next.tracks.map(t => ({ ...t, eq: { ...t.eq }, fx: { ...t.fx } })), bpm: next.bpm, masterVolume: next.masterVolume, isPlaying: false }));
+  const setScene = (next: Scene) => setState(current => ({ ...current, activeSceneId: next.id, tracks: next.tracks.map(cloneTrack), bpm: next.bpm, masterVolume: next.masterVolume, isPlaying: false }));
   const removeScene = (item: Scene) => {
     if (!perf || !song) return;
     if (song.scenes.length <= 1) { setNotice("Mantenha ao menos uma cena nesta música"); return; }
@@ -520,7 +520,7 @@ export function TinPlayerApp() {
       setState(current => ({
         ...current,
         performances: current.performances.map(performance => performance.id !== perf.id ? performance : { ...performance, songs: performance.songs.map(currentSong => currentSong.id !== song.id ? currentSong : { ...currentSong, scenes: remaining }) }),
-        ...(wasActive ? { activeSceneId: next.id, tracks: next.tracks.map(track => ({ ...track, eq: { ...track.eq }, fx: { ...track.fx } })), bpm: next.bpm, masterVolume: next.masterVolume, isPlaying: false } : {}),
+        ...(wasActive ? { activeSceneId: next.id, tracks: next.tracks.map(cloneTrack), bpm: next.bpm, masterVolume: next.masterVolume, isPlaying: false } : {}),
         midiMappings: Object.fromEntries(Object.entries(current.midiMappings).filter(([, mapping]) => !(mapping.control === "scene" && mapping.trackId === item.id))),
       }));
       if (midiLearn?.trackId === item.id) setMidiLearn(null);
@@ -532,7 +532,7 @@ export function TinPlayerApp() {
   };
   const saveCurrentScene = () => {
     if (!perf || !song || !scene) return;
-    const updatedScene = { ...scene, bpm: state.bpm, tracks: state.tracks.map(t => ({ ...t, eq: { ...t.eq }, fx: { ...t.fx } })), masterVolume: state.masterVolume };
+    const updatedScene = { ...scene, bpm: state.bpm, tracks: state.tracks.map(cloneTrack), masterVolume: state.masterVolume };
     patch({ performances: state.performances.map(p => p.id !== perf.id ? p : { ...p, songs: p.songs.map(s => s.id !== song.id ? s : { ...s, scenes: s.scenes.map(sc => sc.id === scene.id ? updatedScene : sc) }) }) });
     setNotice("Cena salva");
   };
@@ -550,7 +550,7 @@ export function TinPlayerApp() {
       const performances = current.performances.filter(candidate => candidate.id !== item.id);
       if (item.id !== current.activePerformanceId) return { ...current, performances };
       const next = performances[0]; const nextSong = next.songs[0]; const nextScene = nextSong?.scenes[0];
-      return { ...current, performances, activePerformanceId: next.id, activeSongId: nextSong?.id ?? "", activeSceneId: nextScene?.id ?? "", tracks: nextScene?.tracks ?? current.tracks, bpm: nextScene?.bpm ?? current.bpm, masterVolume: nextScene?.masterVolume ?? current.masterVolume, isPlaying: false };
+      return { ...current, performances, activePerformanceId: next.id, activeSongId: nextSong?.id ?? "", activeSceneId: nextScene?.id ?? "", tracks: nextScene?.tracks.map(cloneTrack) ?? current.tracks, bpm: nextScene?.bpm ?? current.bpm, masterVolume: nextScene?.masterVolume ?? current.masterVolume, isPlaying: false };
     });
     const prompt = `Excluir a performance “${item.name}” e todas as suas músicas e cenas? Essa ação não pode ser desfeita.`;
     if (Platform.OS === "web") { if (window.confirm(prompt)) remove(); }
@@ -567,7 +567,7 @@ export function TinPlayerApp() {
       setState(current => ({ ...current,
         performances: current.performances.map(item => item.id !== perf.id ? item : { ...item, songs: remaining }),
         activeSongId: nextSong.id, activeSceneId: nextScene.id,
-        tracks: nextScene.tracks.map(track => ({ ...track, eq: { ...track.eq }, fx: { ...track.fx } })),
+        tracks: nextScene.tracks.map(cloneTrack),
         bpm: nextScene.bpm, masterVolume: nextScene.masterVolume, isPlaying: false,
         midiMappings: Object.fromEntries(Object.entries(current.midiMappings).filter(([, mapping]) => !(mapping.control === "scene" && sceneIds.has(mapping.trackId)))),
       }));
@@ -591,19 +591,19 @@ export function TinPlayerApp() {
       const fresh = { id, name, scenes: [{ id: sceneId, name: "Cena 1", bpm: state.bpm, tracks: state.tracks, masterVolume: state.masterVolume }] };
       setState(current => ({ ...current, performances: current.performances.map(p => p.id === perf.id ? { ...p, songs: [...p.songs, fresh] } : p), activeSongId: id, activeSceneId: sceneId }));
     } else if (modalKind === "scene" && perf && song) {
-      const id = `scene-${Date.now()}`; const fresh: Scene = { id, name, bpm: state.bpm, tracks: state.tracks.map(t => ({ ...t, eq: { ...t.eq }, fx: { ...t.fx } })), masterVolume: state.masterVolume };
+      const id = `scene-${Date.now()}`; const fresh: Scene = { id, name, bpm: state.bpm, tracks: state.tracks.map(cloneTrack), masterVolume: state.masterVolume };
       setState(current => ({ ...current, performances: current.performances.map(p => p.id !== perf.id ? p : { ...p, songs: p.songs.map(s => s.id === song.id ? { ...s, scenes: [...s.scenes, fresh] } : s) }), activeSceneId: id }));
     }
     setModalKind(null); setNotice("Salvo nesta sessão");
   };
   const activatePerformance = (item: Performance) => {
     const firstSong = item.songs[0]; const firstScene = firstSong?.scenes[0];
-    setState(current => ({ ...current, activePerformanceId: item.id, activeSongId: firstSong?.id ?? "", activeSceneId: firstScene?.id ?? "", tracks: firstScene?.tracks ?? current.tracks, bpm: firstScene?.bpm ?? current.bpm, masterVolume: firstScene?.masterVolume ?? current.masterVolume })); setPage("Mixer");
+    setState(current => ({ ...current, activePerformanceId: item.id, activeSongId: firstSong?.id ?? "", activeSceneId: firstScene?.id ?? "", tracks: firstScene?.tracks.map(cloneTrack) ?? current.tracks, bpm: firstScene?.bpm ?? current.bpm, masterVolume: firstScene?.masterVolume ?? current.masterVolume })); setPage("Mixer");
   };
   const activateSong = (item: NonNullable<typeof song>) => {
     const firstScene = item.scenes[0];
     if (!perf || !firstScene) return;
-    setState(current => ({ ...current, activePerformanceId: perf.id, activeSongId: item.id, activeSceneId: firstScene.id, tracks: firstScene.tracks.map(track => ({ ...track, eq: { ...track.eq }, fx: { ...track.fx } })), bpm: firstScene.bpm, masterVolume: firstScene.masterVolume, isPlaying: false }));
+    setState(current => ({ ...current, activePerformanceId: perf.id, activeSongId: item.id, activeSceneId: firstScene.id, tracks: firstScene.tracks.map(cloneTrack), bpm: firstScene.bpm, masterVolume: firstScene.masterVolume, isPlaying: false }));
   };
   const adjustBpm = (by: number) => patch({ bpm: Math.max(40, Math.min(240, state.bpm + by)) });
   const tracksWidth = landscape

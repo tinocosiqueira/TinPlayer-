@@ -1,6 +1,6 @@
 # Entregas do TinPlayer
 
-> Estado do marco em 29/11/2026: `pnpm check`, `pnpm test` (39 aprovados, 1 ignorado) e `:app:assembleDebug` passaram. O APK debug inclui bundle JavaScript embutido e sua assinatura foi verificada. A Activity Android contém filtros de abertura `content://` para tipos MIME de SoundFont. A prévia Web não oferece MIDI físico, SoundFonts nem medição real de latência. Não houve teste funcional em aparelho Android nesta rodada; confirmação de abertura pelo WhatsApp, importação SF2/SF3, layout no Moto G54, latência, MIDI USB e reprodução dos bancos depende de validação física.
+> Estado do marco em 29/11/2026: `pnpm check`, `pnpm test` (40 aprovados, 1 ignorado) e exportação Expo do bundle Android passaram nesta rodada de FX. O build anterior `:app:assembleDebug` e APKs existentes não foram alterados nem revalidados nesta rodada; não há ANDROID_HOME/ANDROID_SDK_ROOT configurado para novo build local. A Activity Android contém filtros de abertura `content://` para tipos MIME de SoundFont. A prévia Web não oferece MIDI físico, SoundFonts nem medição real de latência. Não houve teste funcional em aparelho Android nesta rodada; confirmação de abertura pelo WhatsApp, importação SF2/SF3, layout no Moto G54, latência, MIDI USB e reprodução dos bancos depende de validação física.
 
 ## Estado desta rodada (27/11/2026)
 - Implementado nesta revisão: manter a tela ativa com `expo-keep-awake`; registrar o canal e ícone monocromático da notificação de sessão; pedir permissão de notificação quando necessária; oferecer fluxo para o acesso especial de Não Perturbe e restaurar o filtro anterior ao encerrar o módulo nativo; compactar o cabeçalho e usar fader horizontal único por pista em paisagem, com faixa rolável apenas na horizontal; remover do JSX e dos estilos a antiga barra inferior duplicada. Em Android, manter tela ligada não requer diálogo de permissão; silenciar notificações requer aprovação manual em Configurações do sistema.
@@ -71,6 +71,19 @@
 - Referência visual: fundo escuro, acentos violeta, cabeçalho, indicação de performance/cena/BPM e strips coloridos com instrumento, medidor/fader, solo e mute.
 - Mixer adapta-se a telefone e tablet; operação principal evita menus profundos.
 - A aparência não deve prometer indicadores de áudio reais enquanto não houver motor nativo ligado.
+
+## 9. Páginas de efeitos independentes por pista
+- Implementado nesta rodada: ao tocar em FX, abre-se uma página sobreposta dentro da própria pista com navegação entre os cinco efeitos, controles paramétricos e retorno aos controles da pista; modelo/defaults, snapshots e AsyncStorage guardam os valores por pista. As sessões antigas migram seus níveis de delay/reverb e bandas EQ.
+- Ainda pendente: processamento audível por pista no motor nativo e validação em telefone; os controles mostram aviso na própria página e não são apresentados como efeitos já aplicados ao áudio.
+- Ao tocar em FX numa pista, abrir uma segunda página dentro da própria pista; permitir voltar aos controles normais da pista sem navegar para outra tela global.
+- Disponibilizar páginas individuais de Reverb, Delay, Chorus, Compressor e equalizador básico; manter os ajustes separados entre pistas e incluí-los nos snapshots de cenas e na persistência da sessão.
+- Reverb: oferecer três tipos (Room, Hall e Plate) e parâmetros de mix, tamanho, decay, damping e pré-delay.
+- Delay: oferecer três tipos (Stereo, Ping-Pong e Tape) e parâmetros de mix, tempo, feedback e tone.
+- Chorus: oferecer controles de ativação, mix, rate, depth e número de vozes.
+- Compressor: oferecer controles de ativação, threshold, ratio, attack, release e make-up gain.
+- EQ: oferecer ativação, corte de baixo (high-pass), grave, médio, agudo e corte de alto (low-pass).
+- Migração deve preservar os valores escalares delay/reverb e EQ low/mid/high das sessões existentes.
+- Limitação atual declarada: o bridge Android FluidSynth tem efeitos globais, não processamento FX por pista; estes controles estão salvos e visíveis, mas não devem ser anunciados como efeito audível por pista até existir DSP/roteamento nativo independente.
 
 ## 8. Construção pessoal e testes
 - O projeto mantém o fluxo Mobile Dev gerenciado e Manus como repositório canônico; publicação em loja e venda não são objetivos.

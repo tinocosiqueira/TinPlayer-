@@ -1,3 +1,16 @@
+export type ReverbType = "room" | "hall" | "plate";
+export type DelayType = "stereo" | "pingPong" | "tape";
+
+export type TrackFx = {
+  reverb: { enabled: boolean; type: ReverbType; amount: number; size: number; decay: number; damping: number; preDelay: number };
+  delay: { enabled: boolean; type: DelayType; amount: number; time: number; feedback: number; tone: number };
+  chorus: { enabled: boolean; amount: number; rate: number; depth: number; voices: number };
+  compressor: { enabled: boolean; threshold: number; ratio: number; attack: number; release: number; makeup: number };
+  eq: { enabled: boolean; highPassHz: number; low: number; mid: number; high: number; lowPassHz: number };
+};
+
+export type FxPageName = keyof TrackFx;
+
 export type Track = {
   id: string;
   name: string;
@@ -17,8 +30,8 @@ export type Track = {
   soundFontId: string | null;
   soundFontName: string | null;
   soundFontPath: string | null;
-  eq: { low: number; mid: number; high: number };
-  fx: { delay: number; reverb: number };
+  eq: TrackFx["eq"];
+  fx: Omit<TrackFx, "eq">;
 };
 
 export type Scene = {
@@ -53,16 +66,30 @@ export const MAX_TRACKS = 16;
 
 export const trackColors = ["#9333EA", "#2563EB", "#0D9488", "#4D9B45", "#E87918", "#7C6BA4", "#64748B", "#168B91", "#CF4F88", "#A37432"];
 
+export function createDefaultFx(): Omit<TrackFx, "eq"> {
+  return {
+    reverb: { enabled: true, type: "room", amount: 22, size: 45, decay: 2.2, damping: 45, preDelay: 18 },
+    delay: { enabled: false, type: "stereo", amount: 0, time: 360, feedback: 28, tone: 70 },
+    chorus: { enabled: false, amount: 18, rate: 0.8, depth: 6, voices: 3 },
+    compressor: { enabled: false, threshold: -18, ratio: 3, attack: 12, release: 140, makeup: 0 },
+  };
+}
+
 export function createDefaultTracks(): Track[] {
   const names = ["Pista 1", "Pista 2", "Pista 3", "Pista 4", "Pista 5", "Pista 6", "Pista 7", "Pista 8", "Pista 9", "Pista 10"];
   const instruments = ["Grand Piano", "Strings Ens.", "Warm Pad", "Electric Bass", "Brass Section", "Drum Kit", "Choir", "Lead Synth", "Sample Player", "Instrumento"];
-  return names.map((name, i) => ({
-    id: `track-${i + 1}`, name, instrument: instruments[i], color: trackColors[i], volume: i < 3 ? 72 : 58,
-    muted: false, solo: false, pan: 0, midiChannel: (i % 10) + 1,
-    midiEnabled: true, midiDeviceKey: null, octaveShift: 0, midiLowNote: 0, midiHighNote: 127, pitchBendRange: 2,
-    soundFontId: null, soundFontName: null, soundFontPath: null,
-    eq: { low: 0, mid: 0, high: 0 }, fx: { delay: i === 7 ? 18 : 0, reverb: i < 3 ? 22 : 10 },
-  }));
+  return names.map((name, i) => {
+    const fx = createDefaultFx();
+    fx.reverb.amount = i < 3 ? 22 : 10;
+    if (i === 7) { fx.delay.enabled = true; fx.delay.amount = 18; }
+    return {
+      id: `track-${i + 1}`, name, instrument: instruments[i], color: trackColors[i], volume: i < 3 ? 72 : 58,
+      muted: false, solo: false, pan: 0, midiChannel: (i % 10) + 1,
+      midiEnabled: true, midiDeviceKey: null, octaveShift: 0, midiLowNote: 0, midiHighNote: 127, pitchBendRange: 2,
+      soundFontId: null, soundFontName: null, soundFontPath: null,
+      eq: { enabled: true, highPassHz: 20, low: 0, mid: 0, high: 0, lowPassHz: 20_000 }, fx,
+    };
+  });
 }
 
 export function createTrack(existingTracks: Track[]): Track {
@@ -73,12 +100,16 @@ export function createTrack(existingTracks: Track[]): Track {
   let nameNumber = 1;
   while (existingTracks.some(track => track.name === `Pista ${nameNumber}`)) nameNumber += 1;
   const template = createDefaultTracks()[index % 10];
-  return { ...template, id: `track-${suffix}`, name: `Pista ${nameNumber}`, color: trackColors[index % trackColors.length], midiChannel: (index % 16) + 1, eq: { ...template.eq }, fx: { ...template.fx } };
+  return { ...template, id: `track-${suffix}`, name: `Pista ${nameNumber}`, color: trackColors[index % trackColors.length], midiChannel: (index % 16) + 1, eq: { ...template.eq }, fx: { ...template.fx, reverb: { ...template.fx.reverb }, delay: { ...template.fx.delay }, chorus: { ...template.fx.chorus }, compressor: { ...template.fx.compressor } } };
+}
+
+export function cloneTrack(track: Track): Track {
+  return { ...track, eq: { ...track.eq }, fx: { reverb: { ...track.fx.reverb }, delay: { ...track.fx.delay }, chorus: { ...track.fx.chorus }, compressor: { ...track.fx.compressor } } };
 }
 
 export function createDefaultState(): TinPlayerState {
   const tracks = createDefaultTracks();
-  const scene: Scene = { id: "scene-1", name: "Worship Pad", bpm: 120, tracks: tracks.map(t => ({ ...t, eq: { ...t.eq }, fx: { ...t.fx } })), masterVolume: 76 };
+  const scene: Scene = { id: "scene-1", name: "Worship Pad", bpm: 120, tracks: tracks.map(cloneTrack), masterVolume: 76 };
   return {
     performances: [{ id: "performance-1", name: "Culto Moderno", songs: [{ id: "song-1", name: "Música 01", scenes: [scene, { ...scene, id: "scene-2", name: "Refrão", bpm: 124 }, { ...scene, id: "scene-3", name: "Final", bpm: 118 }] }] }],
     activePerformanceId: "performance-1", activeSongId: "song-1", activeSceneId: "scene-1",

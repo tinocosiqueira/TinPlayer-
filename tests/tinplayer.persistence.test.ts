@@ -29,6 +29,15 @@ describe("TinPlayer local persistence", () => {
     state.tracks[0].soundFontId = "sf-test";
     state.tracks[0].soundFontName = "Local Bank.sf2";
     state.tracks[0].soundFontPath = "/private/soundfonts/Local Bank.sf2";
+    state.tracks[0].fx.reverb.type = "plate";
+    state.tracks[0].fx.reverb.decay = 5.4;
+    state.tracks[0].fx.delay.type = "pingPong";
+    state.tracks[0].fx.delay.feedback = 64;
+    state.tracks[0].fx.chorus.enabled = true;
+    state.tracks[0].fx.compressor.ratio = 5;
+    state.tracks[0].eq.highPassHz = 80;
+    state.tracks[0].eq.low = -5;
+    state.tracks[0].eq.lowPassHz = 16_000;
     state.bpm = 128;
     state.midiMasterVolumeCc = 11;
     state.midiMappings["track-1:solo"] = { cc: 20, channel: 1, trackId: "track-1", control: "solo" };
@@ -43,6 +52,8 @@ describe("TinPlayer local persistence", () => {
     expect(loaded.tracks[0].volume).toBe(31);
     expect(loaded.tracks[0].midiChannel).toBe(6);
     expect(loaded.tracks[0]).toMatchObject({ midiEnabled: false, midiDeviceKey: "usb:controller-a", octaveShift: -2, midiLowNote: 36, midiHighNote: 96, pitchBendRange: 12, soundFontId: "sf-test", soundFontName: "Local Bank.sf2", soundFontPath: "/private/soundfonts/Local Bank.sf2" });
+    expect(loaded.tracks[0].fx).toMatchObject({ reverb: { type: "plate", amount: 22, decay: 5.4 }, delay: { type: "pingPong", amount: 0, feedback: 64 }, chorus: { enabled: true }, compressor: { ratio: 5 } });
+    expect(loaded.tracks[0].eq).toMatchObject({ enabled: true, highPassHz: 80, low: -5, lowPassHz: 16_000 });
     expect(loaded.bpm).toBe(128);
     expect(loaded.midiMasterVolumeCc).toBe(11);
     expect(loaded.midiMappings["track-1:solo"]).toMatchObject({ cc: 20, control: "solo" });
@@ -90,14 +101,15 @@ describe("TinPlayer local persistence", () => {
       delete copy.soundFontPath;
       return copy;
     };
+    const toLegacy = (track: Record<string, unknown>) => ({ ...track, fx: { delay: 37, reverb: 63 }, eq: { low: -2, mid: 3, high: 5 } });
     const legacy = {
       ...old,
-      tracks: old.tracks.map(track => stripNewFields(track)),
+      tracks: old.tracks.map(track => toLegacy(stripNewFields(track))),
       performances: old.performances.map(performance => ({
         ...performance,
         songs: performance.songs.map(song => ({
           ...song,
-          scenes: song.scenes.map(scene => ({ ...scene, tracks: scene.tracks.map(track => stripNewFields(track)) })),
+          scenes: song.scenes.map(scene => ({ ...scene, tracks: scene.tracks.map(track => toLegacy(stripNewFields(track))) })),
         })),
       })),
     };
@@ -105,8 +117,10 @@ describe("TinPlayer local persistence", () => {
 
     const loaded = await loadTinPlayerState();
     expect(loaded.tracks[0]).toMatchObject({ midiEnabled: true, midiDeviceKey: null, octaveShift: 0, midiLowNote: 0, midiHighNote: 127, pitchBendRange: 2, soundFontId: null, soundFontPath: null });
+    expect(loaded.tracks[0].fx).toMatchObject({ reverb: { amount: 63, type: "room", decay: 2.2 }, delay: { amount: 37, type: "stereo", time: 360 } });
+    expect(loaded.tracks[0].eq).toMatchObject({ highPassHz: 20, low: -2, mid: 3, high: 5, lowPassHz: 20_000 });
     expect(loaded.midiMasterVolumeCc).toBe(7);
-    expect(loaded.performances[0].songs[0].scenes[0].tracks[0]).toMatchObject({ midiEnabled: true, pitchBendRange: 2, soundFontName: null });
+    expect(loaded.performances[0].songs[0].scenes[0].tracks[0]).toMatchObject({ midiEnabled: true, pitchBendRange: 2, soundFontName: null, fx: { reverb: { amount: 63 }, delay: { amount: 37 } } });
   });
 
   it("writes a fresh demonstration state when reset", async () => {

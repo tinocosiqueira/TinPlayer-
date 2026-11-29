@@ -2,6 +2,8 @@ import { useMemo, useRef, useState } from "react";
 import { PanResponder, Pressable, StyleSheet, Text, View } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import type { Track } from "@/lib/tinplayer/model";
+import type { FxPageName } from "@/lib/tinplayer/model";
+import { TrackFxPage } from "@/components/mixer/TrackFxPage";
 
 const colors = { bg: "#111319", panel: "#191C25", line: "#303442", muted: "#A8ADBD", text: "#F6F5FA", purple: "#9D4DFF", green: "#22D68A" };
 
@@ -22,7 +24,7 @@ type Props = {
 };
 
 export function ChannelStrip({ track, index, width, onChange, onEdit, onMidiEdit, onSoundFont, midiActivity = false, onMove, onRemove, canRemove = true, compact = false, sideBySide = false }: Props) {
-  const [fxOpen, setFxOpen] = useState(false);
+  const [fxPage, setFxPage] = useState<FxPageName | null>(null);
   const [faderHeight, setFaderHeight] = useState(0);
   const dragStartVolume = useRef(track.volume);
   const onChangeRef = useRef(onChange);
@@ -49,7 +51,7 @@ export function ChannelStrip({ track, index, width, onChange, onEdit, onMidiEdit
             <Pressable onPress={onMidiEdit} style={styles.sideMidi} accessibilityLabel={`Configurar MIDI da ${track.name}`}><View style={[styles.midiDot, { backgroundColor: midiActivity ? colors.green : track.midiEnabled ? "#7B5DA5" : "#5B5D66" }]} /><Text numberOfLines={1} style={styles.sideActionText}>{track.midiEnabled ? `CH ${track.midiChannel} · ${track.octaveShift >= 0 ? "+" : ""}${track.octaveShift} oit` : "MIDI OFF"}</Text><Ionicons name="options-outline" size={17} color="#D4B6FF" /></Pressable>
             <View style={styles.sidePanRow}><Text style={styles.sideLabel}>PAN</Text><Pressable onPress={() => adjust("pan", -10)} style={styles.sidePanButton}><Text style={styles.panButton}>L</Text></Pressable><Text style={styles.panText}>{track.pan === 0 ? "C" : track.pan < 0 ? `L${Math.abs(track.pan)}` : `R${track.pan}`}</Text><Pressable onPress={() => adjust("pan", 10)} style={styles.sidePanButton}><Text style={styles.panButton}>R</Text></Pressable></View>
             <View style={styles.sideButtonRow}><Pressable onPress={() => onChange({ solo: !track.solo })} style={[styles.sideToggle, track.solo && styles.activeControl]} accessibilityLabel="Solo"><Ionicons name="headset" size={17} color={track.solo ? "white" : colors.muted} /><Text style={styles.sideToggleText}>SOLO</Text></Pressable><Pressable onPress={() => onChange({ muted: !track.muted })} style={[styles.sideToggle, track.muted && styles.mutedControl]} accessibilityLabel="Mute"><Text style={[styles.muteText, { fontSize: 14 }, track.muted && styles.activeText]}>M</Text><Text style={styles.sideToggleText}>MUTE</Text></Pressable></View>
-            <Pressable onPress={() => setFxOpen(!fxOpen)} style={styles.sideFxButton}><Text style={styles.fxLabel}>FX</Text><Text style={styles.fxValue}>D {track.fx.delay} · R {track.fx.reverb}</Text><Ionicons name={fxOpen ? "chevron-up" : "chevron-down"} size={15} color={colors.muted} /></Pressable>
+            <Pressable onPress={() => setFxPage("reverb")} style={styles.sideFxButton} accessibilityRole="button" accessibilityLabel={`Abrir efeitos da ${track.name}`}><Text style={styles.fxLabel}>FX</Text><Text style={styles.fxValue}>Abrir efeitos da pista</Text><Ionicons name="chevron-forward" size={15} color={colors.muted} /></Pressable>
           </View>
           <View style={styles.sideVolume}>
             <Text style={styles.sideLabel}>VOL</Text>
@@ -61,7 +63,6 @@ export function ChannelStrip({ track, index, width, onChange, onEdit, onMidiEdit
             <Text style={styles.sideVolumeValue}>{track.volume}</Text>
           </View>
         </View>
-        {fxOpen && <View style={styles.fxPanel}><View style={styles.fxLine}><Text style={styles.fxLabel}>DELAY</Text><Pressable onPress={() => onChange({ fx: { ...track.fx, delay: Math.max(0, track.fx.delay - 5) } })}><Text style={styles.step}>−</Text></Pressable><Text style={styles.fxValue}>{track.fx.delay}</Text><Pressable onPress={() => onChange({ fx: { ...track.fx, delay: Math.min(100, track.fx.delay + 5) } })}><Text style={styles.step}>+</Text></Pressable></View><View style={styles.fxLine}><Text style={styles.fxLabel}>REVERB</Text><Pressable onPress={() => onChange({ fx: { ...track.fx, reverb: Math.max(0, track.fx.reverb - 5) } })}><Text style={styles.step}>−</Text></Pressable><Text style={styles.fxValue}>{track.fx.reverb}</Text><Pressable onPress={() => onChange({ fx: { ...track.fx, reverb: Math.min(100, track.fx.reverb + 5) } })}><Text style={styles.step}>+</Text></Pressable></View></View>}
       </> : <>
       <Pressable onPress={onEdit} style={[styles.instrumentBox, compact && styles.instrumentBoxCompact]}>
         <Text numberOfLines={1} style={[styles.instrument, compact && styles.instrumentCompact]}>{track.instrument}</Text>
@@ -112,18 +113,15 @@ export function ChannelStrip({ track, index, width, onChange, onEdit, onMidiEdit
         <Pressable onPress={() => onChange({ solo: !track.solo })} style={[styles.controlButton, compact && styles.controlButtonCompact, track.solo && styles.activeControl]} accessibilityLabel="Solo"><Ionicons name="headset" size={compact ? 13 : 17} color={track.solo ? "#FFFFFF" : colors.muted} /></Pressable>
         <Pressable onPress={() => onChange({ muted: !track.muted })} style={[styles.controlButton, compact && styles.controlButtonCompact, track.muted && styles.mutedControl]} accessibilityLabel="Mute"><Text style={[styles.muteText, compact && styles.muteTextCompact, track.muted && styles.activeText]}>M</Text></Pressable>
       </View>
-      <Pressable onPress={() => setFxOpen(!fxOpen)} style={[styles.fxButton, compact && styles.fxButtonCompact]}><Text style={[styles.fxLabel, compact && styles.fxLabelCompact]}>FX</Text><Text style={[styles.fxValue, compact && styles.fxValueCompact]}>D {track.fx.delay} · R {track.fx.reverb}</Text><Ionicons name={fxOpen ? "chevron-up" : "chevron-down"} size={compact ? 10 : 14} color={colors.muted} /></Pressable>
-      {fxOpen && <View style={styles.fxPanel}>
-        <View style={styles.fxLine}><Text style={styles.fxLabel}>DELAY</Text><Pressable onPress={() => onChange({ fx: { ...track.fx, delay: Math.max(0, track.fx.delay - 5) } })}><Text style={styles.step}>−</Text></Pressable><Text style={styles.fxValue}>{track.fx.delay}</Text><Pressable onPress={() => onChange({ fx: { ...track.fx, delay: Math.min(100, track.fx.delay + 5) } })}><Text style={styles.step}>+</Text></Pressable></View>
-        <View style={styles.fxLine}><Text style={styles.fxLabel}>REVERB</Text><Pressable onPress={() => onChange({ fx: { ...track.fx, reverb: Math.max(0, track.fx.reverb - 5) } })}><Text style={styles.step}>−</Text></Pressable><Text style={styles.fxValue}>{track.fx.reverb}</Text><Pressable onPress={() => onChange({ fx: { ...track.fx, reverb: Math.min(100, track.fx.reverb + 5) } })}><Text style={styles.step}>+</Text></Pressable></View>
-      </View>}
+      <Pressable onPress={() => setFxPage("reverb")} style={[styles.fxButton, compact && styles.fxButtonCompact]} accessibilityRole="button" accessibilityLabel={`Abrir efeitos da ${track.name}`}><Text style={[styles.fxLabel, compact && styles.fxLabelCompact]}>FX</Text><Text style={[styles.fxValue, compact && styles.fxValueCompact]}>Efeitos por pista</Text><Ionicons name="chevron-forward" size={compact ? 10 : 14} color={colors.muted} /></Pressable>
       </>}
+      {fxPage && <View style={styles.fxPageOverlay}><TrackFxPage track={track} trackNumber={index + 1} page={fxPage} compact={compact} onPageChange={setFxPage} onBack={() => setFxPage(null)} onChange={onChange} /></View>}
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  strip: { backgroundColor: colors.panel, borderWidth: 1, borderRadius: 13, overflow: "hidden", marginRight: 9, paddingBottom: 9 }, stripCompact: { borderRadius: 8, marginRight: 5, paddingBottom: 2 },
+  strip: { position: "relative", backgroundColor: colors.panel, borderWidth: 1, borderRadius: 13, overflow: "hidden", marginRight: 9, paddingBottom: 9 }, stripCompact: { borderRadius: 8, marginRight: 5, paddingBottom: 2 },
   soloGlow: { borderWidth: 2, shadowColor: colors.purple, shadowOpacity: 0.5, shadowRadius: 8 },
   head: { height: 31, alignItems: "center", justifyContent: "center" }, headCompact: { height: 20 }, headText: { color: "white", fontWeight: "900", fontSize: 15 }, headTextCompact: { fontSize: 12 },
   sideLayout: { flexDirection: "row", alignItems: "stretch", flex: 1, paddingHorizontal: 5, paddingTop: 4, gap: 5, minHeight: 235 }, sideControls: { flex: 1, minWidth: 0, justifyContent: "space-between", gap: 4 }, sideVolume: { width: 35, alignItems: "center", justifyContent: "center", gap: 3, backgroundColor: "#11141D", borderRadius: 8, paddingVertical: 4 },
@@ -148,5 +146,5 @@ const styles = StyleSheet.create({
   panRow: { flexDirection: "row", alignItems: "center", justifyContent: "space-around", paddingHorizontal: 6, marginBottom: 7 }, panRowCompact: { paddingHorizontal: 2, marginBottom: 2 }, panLabelCompact: { color: colors.muted, fontWeight: "900", fontSize: 7 }, panButton: { color: colors.muted, fontWeight: "800", fontSize: 10, paddingHorizontal: 3 }, panText: { color: colors.text, fontWeight: "700", fontSize: 9 },
   controlRow: { flexDirection: "row", justifyContent: "space-evenly" }, controlRowCompact: { marginTop: 1 }, controlButton: { width: 38, height: 34, borderRadius: 8, backgroundColor: "#252833", alignItems: "center", justifyContent: "center" }, controlButtonCompact: { width: 29, height: 24, borderRadius: 5 }, activeControl: { backgroundColor: colors.purple }, mutedControl: { backgroundColor: "#B93848" }, muteText: { color: colors.text, fontWeight: "900", fontSize: 16 }, muteTextCompact: { fontSize: 12 }, activeText: { color: "white" },
   fxButton: { flexDirection: "row", alignItems: "center", justifyContent: "space-around", marginHorizontal: 6, marginTop: 7, backgroundColor: "#20232D", borderRadius: 7, paddingVertical: 6 }, fxButtonCompact: { marginHorizontal: 3, marginTop: 1, paddingVertical: 2 }, fxLabel: { color: "#C9B4FF", fontWeight: "800", fontSize: 9 }, fxLabelCompact: { fontSize: 7 }, fxValue: { color: colors.muted, fontSize: 9, fontWeight: "700" }, fxValueCompact: { fontSize: 7 },
-  fxPanel: { marginHorizontal: 5, marginTop: 5, backgroundColor: "#11131A", borderRadius: 7, paddingVertical: 5, gap: 6 }, fxLine: { flexDirection: "row", alignItems: "center", justifyContent: "space-around" }, step: { color: "white", fontSize: 16, fontWeight: "700", paddingHorizontal: 4 },
+  fxPageOverlay: { position: "absolute", zIndex: 10, elevation: 10, left: 0, right: 0, top: 0, bottom: 0, backgroundColor: colors.panel },
 });

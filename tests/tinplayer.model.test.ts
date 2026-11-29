@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { clamp, createDefaultState, createTrack, swapTracks } from "../lib/tinplayer/model";
+import { clamp, cloneTrack, createDefaultState, createTrack, swapTracks } from "../lib/tinplayer/model";
 
 describe("TinPlayer session model", () => {
   it("starts with ten independent mixer tracks and MIDI channels", () => {
@@ -21,6 +21,24 @@ describe("TinPlayer session model", () => {
     expect(scene.tracks).toHaveLength(10);
     expect(scene.bpm).toBe(120);
     expect(scene.tracks[0].instrument).toBe("Grand Piano");
+  });
+
+  it("provides the five track FX sections and independent nested defaults", () => {
+    const first = createDefaultState().tracks[0];
+    const second = createDefaultState().tracks[1];
+    expect(first.fx.reverb).toMatchObject({ type: "room", enabled: true, amount: 22 });
+    expect(first.fx.delay).toMatchObject({ type: "stereo", time: 360 });
+    expect(first.fx.chorus).toHaveProperty("depth");
+    expect(first.fx.compressor).toHaveProperty("threshold");
+    expect(first.eq).toMatchObject({ enabled: true, highPassHz: 20, low: 0, mid: 0, high: 0, lowPassHz: 20_000 });
+
+    first.fx.reverb.amount = 71;
+    first.fx.delay.feedback = 60;
+    first.eq.low = -4;
+    expect(second.fx.reverb.amount).not.toBe(71);
+    expect(second.fx.delay.feedback).not.toBe(60);
+    expect(second.eq.low).toBe(0);
+    expect(cloneTrack(first).fx.reverb).not.toBe(first.fx.reverb);
   });
 
   it("creates distinct tracks up to sixteen and reuses a freed label after deletion", () => {
