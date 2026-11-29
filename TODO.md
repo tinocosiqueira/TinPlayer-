@@ -1,10 +1,11 @@
 # Entregas do TinPlayer
 
-> Estado do marco em 27/11/2026: `pnpm check` e `pnpm test` passaram (37 aprovados, 1 ignorado). `npx expo prebuild --platform android --no-install` e `:app:assembleDebug` passaram; o APK debug desta entrega inclui bundle JavaScript embutido e não requer Metro para abrir. O pacote id `space.manus.tinplayer.t098951602814946`, as permissões POST_NOTIFICATIONS/DND, o ícone Android de notificação e as bibliotecas FluidSynth/JNI para arm64 e armeabi-v7a foram conferidos. A prévia Web não oferece MIDI físico, SoundFonts nem medição real de latência. Não houve teste funcional em aparelho Android nesta rodada; confirmação física da orientação, ícone de status e DND, latência, MIDI USB e reprodução de bancos segue pendente.
+> Estado do marco em 29/11/2026: `pnpm check`, `pnpm test` (39 aprovados, 1 ignorado) e `:app:assembleDebug` passaram. O APK debug inclui bundle JavaScript embutido e sua assinatura foi verificada. A Activity Android contém filtros de abertura `content://` para tipos MIME de SoundFont. A prévia Web não oferece MIDI físico, SoundFonts nem medição real de latência. Não houve teste funcional em aparelho Android nesta rodada; confirmação de abertura pelo WhatsApp, importação SF2/SF3, layout no Moto G54, latência, MIDI USB e reprodução dos bancos depende de validação física.
 
 ## Estado desta rodada (27/11/2026)
 - Implementado nesta revisão: manter a tela ativa com `expo-keep-awake`; registrar o canal e ícone monocromático da notificação de sessão; pedir permissão de notificação quando necessária; oferecer fluxo para o acesso especial de Não Perturbe e restaurar o filtro anterior ao encerrar o módulo nativo; compactar o cabeçalho e usar fader horizontal único por pista em paisagem, com faixa rolável apenas na horizontal; remover do JSX e dos estilos a antiga barra inferior duplicada. Em Android, manter tela ligada não requer diálogo de permissão; silenciar notificações requer aprovação manual em Configurações do sistema.
 - Exclusão/duplicação/renomeação completa de músicas e performances, exclusão/duplicação de cenas, edição de presets reais da biblioteca e gestos de reordenação drag-and-drop seguem pendentes. A adequação visual final e o comportamento da permissão especial DND precisam ser conferidos no dispositivo.
+- Nesta correção: em paisagem, as pistas usam fader numa lateral e os controles na outra; as pistas ficaram mais largas para alvos de toque utilizáveis. O nome SoundFont vindo do provedor Android é normalizado e aceita extensão maiúscula/espaços finais; tipos MIME SoundFont conhecidos também são reconhecidos.
 - Build Android debug configurado com bundle JavaScript embutido para abertura sem Metro; artefato `dist/TinPlayer-debug.apk` foi compilado, verificado e está pronto para instalação. Nenhum teste em aparelho foi realizado.
 
 ## 1. Mixer ao vivo de dez pistas
@@ -15,7 +16,7 @@
 
 ## 2. Biblioteca, importação e formatos
 - O usuário pode escolher arquivos de banco/sample, identificar formato quando reconhecível e guardar instrumentos numa biblioteca organizada por categorias.
-- Arquivos SF2/SF3 importados ficam no diretório privado persistente do app `filesDir/soundfonts`; ao reabrir o app, a biblioteca local lista esses arquivos e, ao escolher um SF2 numa pista, abre primeiro essa lista interna. O seletor Android é usado apenas para importar um arquivo novo para a pasta do app.
+- Arquivos SF2/SF3 importados ficam no diretório privado persistente do app `filesDir/soundfonts`; ao reabrir o app, a biblioteca local lista esses arquivos e, ao escolher um SF2 numa pista, abre primeiro essa lista interna. O seletor Android importa arquivos novos para a pasta do app; abrir um SF2/SF3 recebido de outro app também copia o arquivo para essa biblioteca persistente.
 - Suporte desejado: SoundFont SF2 e SF3, WAV, AIFF e bancos baseados em samples.
 - Importador identifica fabricante/formato e registra se leitura é direta ou se exige conversão.
 - Quando tecnicamente possível, extração preserva samples, mapa de notas, zonas, camadas de velocity, afinação, loops, envelopes e parâmetros necessários à reprodução.
@@ -64,7 +65,7 @@
 ## 7. Experiência ao vivo
 - Interface adequada a palco, com navegação rápida para mixer, cenas, performances, biblioteca e configurações.
 - A interface Android prioriza orientação horizontal e mantém o mixer como tela principal; BPM e volume master ficam no cabeçalho e não há barra de transporte inferior redundante.
-- Performance, cenas e strips coloridos ficam visíveis no mesmo quadro paisagem sem rolagem vertical; apenas as pistas deslizam horizontalmente, com controles de cada pista compactados para a altura disponível.
+- Performance, cenas e strips coloridos ficam visíveis no mesmo quadro paisagem sem rolagem vertical; apenas as pistas deslizam horizontalmente, cada uma com fader vertical numa lateral e controles de SoundFont, MIDI, PAN, Solo/Mute e FX na coluna oposta, com áreas de toque ampliadas.
 - A cena ativa tem acesso à cena anterior/próxima e pode ser escolhida por carrossel horizontal.
 - Durante a sessão, o app mostra uma notificação persistente com ícone de status. Solicita permissão Android de notificações quando necessário e explica que silenciar as demais exige conceder manualmente o acesso especial de Não Perturbe em Configurações; a tela permanece acordada enquanto o app está aberto.
 - Referência visual: fundo escuro, acentos violeta, cabeçalho, indicação de performance/cena/BPM e strips coloridos com instrumento, medidor/fader, solo e mute.

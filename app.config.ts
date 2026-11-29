@@ -98,6 +98,19 @@ const config: ExpoConfig & { logoUrl: string } = {
         ],
         category: ["BROWSABLE", "DEFAULT"],
       },
+      {
+        action: "VIEW",
+        data: [
+          { scheme: "content", mimeType: "application/octet-stream" },
+          { scheme: "content", mimeType: "application/x-sf2" },
+          { scheme: "content", mimeType: "application/x-sf3" },
+          { scheme: "content", mimeType: "application/x-soundfont" },
+          { scheme: "content", mimeType: "audio/x-sf2" },
+          { scheme: "content", mimeType: "audio/x-sf3" },
+          { scheme: "content", mimeType: "audio/x-soundfont" },
+        ],
+        category: ["DEFAULT"],
+      },
     ],
   },
   web: {

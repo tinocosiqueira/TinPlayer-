@@ -248,18 +248,30 @@ class TinPlayerNativeModule : Module() {
 
   private fun sourceDisplayName(context: Context, source: Uri): String? {
     if (source.scheme != "content") return source.lastPathSegment
-    return context.contentResolver.query(source, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
-      if (cursor.moveToFirst()) cursor.getString(0) else null
-    }
+    val providerName = runCatching {
+      context.contentResolver.query(source, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+        if (cursor.moveToFirst()) cursor.getString(0) else null
+      }
+    }.getOrNull()?.takeIf { it.isNotBlank() }
+    return providerName ?: Uri.decode(source.lastPathSegment ?: "").substringAfterLast('/').takeIf { it.isNotBlank() }
   }
 
   private fun importSoundFontFile(context: Context, uriValue: String): Map<String, Any> {
     val source = Uri.parse(uriValue)
-    val displayName = sourceDisplayName(context, source) ?: throw IllegalArgumentException("Não foi possível identificar o arquivo escolhido")
-    val suffix = displayName.substringAfterLast('.', "").lowercase()
-    require(suffix == "sf2" || suffix == "sf3") { "Formato não suportado: selecione um arquivo SF2 ou SF3" }
+    val displayName = sourceDisplayName(context, source)?.trim()?.trimEnd('.')
+      ?: throw IllegalArgumentException("Não foi possível identificar o arquivo escolhido")
+    val nameSuffix = if (displayName.contains('.')) displayName.substringAfterLast('.').trim().lowercase() else ""
+    val mimeSuffix = when (runCatching { context.contentResolver.getType(source)?.lowercase() }.getOrNull()) {
+      "application/x-sf2", "audio/x-sf2", "audio/sf2", "application/x-soundfont", "audio/x-soundfont" -> "sf2"
+      "application/x-sf3", "audio/x-sf3", "audio/sf3" -> "sf3"
+      else -> null
+    }
+    val hasSoundFontExtension = nameSuffix == "sf2" || nameSuffix == "sf3"
+    val suffix = if (hasSoundFontExtension) nameSuffix else mimeSuffix
+    require(suffix != null) { "Formato não suportado: selecione um arquivo com extensão .sf2 ou .sf3 (nome recebido: $displayName)" }
     val directory = soundFontDirectory(context)
-    val safeName = displayName.replace(Regex("[^A-Za-z0-9._ -]"), "_").trim().take(150)
+    val safeBaseName = displayName.replace(Regex("[^A-Za-z0-9._ -]"), "_").trim().take(150)
+    val safeName = if (hasSoundFontExtension) safeBaseName else "$safeBaseName.$suffix"
     val destination = File(directory, "${UUID.randomUUID()}_$safeName")
     val input = when (source.scheme) {
       "content" -> context.contentResolver.openInputStream(source)

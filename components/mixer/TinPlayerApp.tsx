@@ -46,6 +46,7 @@ export function TinPlayerApp() {
   const [soundFonts, setSoundFonts] = useState<SoundFontEntry[]>([]);
   const [soundFontTarget, setSoundFontTarget] = useState<number | null>(null);
   const [soundFontModal, setSoundFontModal] = useState(false);
+  const receivedSoundFontUris = useRef(new Set<string>());
   const [activeMidiTracks, setActiveMidiTracks] = useState<string[]>([]);
   const assignedSoundFonts = useRef<Record<string, string | null>>({});
   const [engineStatus, setEngineStatus] = useState("não iniciado");
@@ -83,7 +84,7 @@ export function TinPlayerApp() {
     return () => subscription.remove();
   }, []);
   const compactStrip = landscape
-    ? width >= 1300 ? Math.min(136, Math.max(112, (width - 155) / 10)) : 112
+    ? Math.min(180, Math.max(156, (width - 160) / 8))
     : width >= 1300 ? Math.max(124, Math.min(158, (width - 110) / 10)) : 145;
   const perf = useMemo(() => state.performances.find(p => p.id === state.activePerformanceId) ?? state.performances[0], [state]);
   const song = useMemo(() => perf?.songs.find(s => s.id === state.activeSongId) ?? perf?.songs[0], [perf, state.activeSongId]);
@@ -312,6 +313,25 @@ export function TinPlayerApp() {
     if (!ready || Platform.OS === "web" || !tinPlayerNative.isAvailable) return;
     tinPlayerNative.listSoundFonts().then(setSoundFonts).catch(() => setNotice("Não foi possível abrir a biblioteca SoundFont"));
   }, [ready]);
+  const importReceivedSoundFont = useCallback(async (uri: string) => {
+    if (Platform.OS !== "android" || !tinPlayerNative.isAvailable || !/^(content|file):\/\//i.test(uri) || receivedSoundFontUris.current.has(uri)) return;
+    receivedSoundFontUris.current.add(uri);
+    try {
+      const loaded = await tinPlayerNative.importSoundFont(uri);
+      setSoundFonts(await tinPlayerNative.listSoundFonts());
+      setNotice(`${loaded.name} foi copiado para a biblioteca SoundFonts do TinPlayer`);
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : "Não foi possível importar o SoundFont recebido");
+    }
+  }, []);
+  useEffect(() => {
+    if (!ready || Platform.OS !== "android") return;
+    let active = true;
+    const accept = (uri: string) => { if (active) void importReceivedSoundFont(uri); };
+    void Linking.getInitialURL().then(uri => { if (uri) accept(uri); }).catch(() => {});
+    const subscription = Linking.addEventListener("url", event => accept(event.url));
+    return () => { active = false; subscription.remove(); };
+  }, [ready, importReceivedSoundFont]);
   useEffect(() => {
     if (!ready || Platform.OS === "web") return;
     state.tracks.forEach((track, index) => {
@@ -355,7 +375,6 @@ export function TinPlayerApp() {
       const result = await DocumentPicker.getDocumentAsync({ type: "*/*", copyToCacheDirectory: true, multiple: false });
       if (result.canceled || !result.assets[0]) return;
       const asset = result.assets[0];
-      if (!/\.sf[23]$/i.test(asset.name)) { setNotice("Escolha um arquivo .sf2 ou .sf3"); return; }
       const loaded = await tinPlayerNative.importSoundFont(asset.uri);
       const updated = await tinPlayerNative.listSoundFonts();
       setSoundFonts(updated);
@@ -613,7 +632,7 @@ export function TinPlayerApp() {
           <View style={[styles.sceneCarousel, landscape && { height: 40, minHeight: 40 }, width < 820 && !landscape && { width: "100%", minHeight: 62 }]}><IconButton icon="chevron-back" compact={landscape} onPress={() => cycleScene(-1)} /><ScrollView horizontal snapToAlignment="center" showsHorizontalScrollIndicator={false} contentContainerStyle={styles.sceneCarouselItems}>{song?.scenes.map((item, index) => <Pressable key={item.id} onPress={() => setScene(item)} style={[styles.sceneCarouselItem, landscape && { minWidth: 112, paddingHorizontal: 7, paddingVertical: 4 }, item.id === state.activeSceneId && styles.sceneCarouselItemActive]}><Text numberOfLines={1} style={[styles.songTitle, landscape && { fontSize: 10 }]}>{String(index + 1).padStart(2, "0")} · {item.name}</Text>{!landscape && <Text numberOfLines={1} style={styles.songSubtitle}>{item.tracks.filter(t => !t.muted).slice(0, 2).map(t => t.instrument).join(" + ")}</Text>}</Pressable>)}</ScrollView><IconButton icon="chevron-forward" compact={landscape} onPress={() => cycleScene(1)} /></View>
         </View>
         <View style={[styles.sectionHeader, landscape && { marginBottom: 4, minHeight: 40 }]}><View><Text style={[styles.sectionTitle, landscape && { fontSize: 11 }]}>MIXER AO VIVO · {state.tracks.length}/16</Text>{!landscape && <Text style={styles.sectionHint}>{state.tracks.length} pistas · deslize horizontalmente</Text>}</View><View style={styles.headerActions}><Pressable onPress={addTrack} disabled={state.tracks.length >= MAX_TRACKS} hitSlop={5} accessibilityRole="button" accessibilityLabel="Adicionar pista" style={[styles.smallAction, landscape && { minHeight: 40, paddingVertical: 7, paddingHorizontal: 9 }, state.tracks.length >= MAX_TRACKS && { opacity: 0.45 }]}><Ionicons name="add-circle-outline" size={landscape ? 16 : 15} color={C.text} /><Text style={[styles.smallActionText, landscape && { fontSize: 10 }]}>Adicionar pista</Text></Pressable><Pressable onPress={() => openCreate("scene")} hitSlop={5} accessibilityRole="button" accessibilityLabel="Adicionar cena" style={[styles.smallAction, landscape && { minHeight: 40, paddingVertical: 7, paddingHorizontal: 9 }]}><Ionicons name="albums-outline" size={landscape ? 16 : 15} color={C.text} /><Text style={[styles.smallActionText, landscape && { fontSize: 10 }]}>Adicionar cena</Text></Pressable><Pressable onPress={saveCurrentScene} hitSlop={5} accessibilityRole="button" accessibilityLabel="Salvar cena" style={[styles.smallAction, landscape && { minHeight: 40, paddingVertical: 7, paddingHorizontal: 9 }]}><Ionicons name="save-outline" size={landscape ? 16 : 15} color={C.text} /><Text style={[styles.smallActionText, landscape && { fontSize: 10 }]}>Salvar cena</Text></Pressable><Pressable onPress={() => setState(s => ({ ...s, tracks: s.tracks.map(t => ({ ...t, muted: false, solo: false })) }))} hitSlop={5} accessibilityRole="button" accessibilityLabel="Desmutar todas as pistas" style={[styles.smallAction, landscape && { minHeight: 40, paddingVertical: 7, paddingHorizontal: 9 }]}><Ionicons name="volume-high-outline" size={landscape ? 16 : 15} color={C.text} /><Text style={[styles.smallActionText, landscape && { fontSize: 10 }]}>Desmutar</Text></Pressable></View></View>
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} style={landscape && { flex: 1, minHeight: 0 }} contentContainerStyle={[styles.stripsRow, landscape && { paddingBottom: 0, alignItems: "stretch", flexGrow: 1, minHeight: 0 }, { minWidth: tracksWidth }]}>{state.tracks.map((track, index) => <ChannelStrip key={track.id} track={track} index={index} width={compactStrip} compact={landscape} sideBySide={!landscape} onChange={changes => updateTrack(track.id, changes)} onEdit={() => { setEditingTrack(track); }} onMidiEdit={() => setEditingTrack(track)} onSoundFont={() => { void openSoundFontLibrary(index); }} midiActivity={activeMidiTracks.includes(track.id)} onMove={direction => setState(current => ({ ...current, tracks: swapTracks(current.tracks, index, index + direction) }))} onRemove={() => removeTrack(track)} canRemove={state.tracks.length > 1} />)}</ScrollView>
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} style={landscape && { flex: 1, minHeight: 0 }} contentContainerStyle={[styles.stripsRow, landscape && { paddingBottom: 0, alignItems: "stretch", flexGrow: 1, minHeight: 0 }, { minWidth: tracksWidth }]}>{state.tracks.map((track, index) => <ChannelStrip key={track.id} track={track} index={index} width={compactStrip} compact={landscape} sideBySide onChange={changes => updateTrack(track.id, changes)} onEdit={() => { setEditingTrack(track); }} onMidiEdit={() => setEditingTrack(track)} onSoundFont={() => { void openSoundFontLibrary(index); }} midiActivity={activeMidiTracks.includes(track.id)} onMove={direction => setState(current => ({ ...current, tracks: swapTracks(current.tracks, index, index + direction) }))} onRemove={() => removeTrack(track)} canRemove={state.tracks.length > 1} />)}</ScrollView>
         {!landscape && <View style={styles.helpPanel}><Ionicons name="information-circle-outline" size={18} color="#B98CFF" /><Text style={styles.helpText}>{Platform.OS === "web" ? "O botão TESTAR SOM toca um tom de teste no navegador. Isso permite testar o Preview lateral sem instalar; não verifica o motor Android, MIDI, SoundFonts ou latência." : "O módulo Android inicial usa AudioTrack e MIDI USB para teste de integração. A saída não é FluidSynth/Oboe, e suporte de palco/latência ainda precisa ser validado."}</Text></View>}
       </ScrollView>
     </> : <ScrollView style={styles.pageScroll} contentContainerStyle={styles.pageContent}>
