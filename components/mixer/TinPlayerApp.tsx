@@ -5,7 +5,7 @@ import { ChannelStrip } from "@/components/mixer/ChannelStrip";
 import { clamp, createDefaultState, createTrack, MAX_TRACKS, MIN_TRACKS, type MidiLearnControl, type Performance, type Scene, type TinPlayerState, type Track, swapTracks } from "@/lib/tinplayer/model";
 import { loadTinPlayerState, saveTinPlayerState } from "@/lib/tinplayer/persistence";
 import { playPreviewTestTone } from "@/lib/tinplayer/audioPreview";
-import { tinPlayerNative, type MidiDeviceInfo, type SoundFontEntry } from "tinplayer-native";
+import { tinPlayerNative, type AudioDiagnostics, type MidiDeviceInfo, type SoundFontEntry } from "tinplayer-native";
 import * as DocumentPicker from "expo-document-picker";
 import { routeMidiNote } from "@/lib/tinplayer/midi";
 import { activateKeepAwakeAsync, deactivateKeepAwake } from "expo-keep-awake";
@@ -19,6 +19,7 @@ const PAGES: { name: Page; icon: keyof typeof Ionicons.glyphMap }[] = [
   { name: "Mixer", icon: "grid" }, { name: "Cenas", icon: "albums" }, { name: "Performances", icon: "star" }, { name: "Biblioteca", icon: "folder-open" }, { name: "Configurações", icon: "settings" },
 ];
 const INSTRUMENTS = ["Grand Piano", "Strings Ens.", "Warm Pad", "Electric Bass", "Brass Section", "Drum Kit", "Choir", "Lead Synth", "Sample Player", "Vintage Keys"];
+const AUDIO_BUFFER_OPTIONS = [0, 64, 96, 128, 192, 256, 384, 512, 768, 1024];
 
 function IconButton({ icon, label, onPress, active = false, compact = false }: { icon: keyof typeof Ionicons.glyphMap; label?: string; onPress: () => void; active?: boolean; compact?: boolean }) {
   return <Pressable onPress={onPress} style={[styles.iconButton, compact && styles.compactButton, active && styles.activeButton]}><Ionicons name={icon} size={compact ? 17 : 20} color={active ? "white" : C.muted} />{label ? <Text style={[styles.iconLabel, active && { color: "white" }]}>{label}</Text> : null}</Pressable>;
@@ -55,6 +56,9 @@ export function TinPlayerApp() {
   const connectingMidiIdsRef = useRef(new Set<number>());
   const autoConnectBlockedRef = useRef(new Set<number>());
   const [midiCount, setMidiCount] = useState(0);
+  const [midiDispatchDelayMs, setMidiDispatchDelayMs] = useState<number | null>(null);
+  const [audioBufferFrames, setAudioBufferFrames] = useState(0);
+  const [audioDiagnostics, setAudioDiagnostics] = useState<AudioDiagnostics | null>(null);
   const [scanningMidi, setScanningMidi] = useState(false);
   const [midiLearn, setMidiLearn] = useState<{ trackId: string; control: MidiLearnControl } | null>(null);
   const [libraryTarget, setLibraryTarget] = useState(0);
@@ -244,8 +248,14 @@ export function TinPlayerApp() {
   useEffect(() => { if (ready) saveTinPlayerState(state).catch(() => setNotice("Falha ao salvar sessão local")); }, [state, ready]);
   useEffect(() => { if (!notice) return; const timer = setTimeout(() => setNotice(""), 2500); return () => clearTimeout(timer); }, [notice]);
   useEffect(() => {
+    if (!ready || Platform.OS !== "android" || !tinPlayerNative.isAvailable) return;
+    setAudioBufferFrames(tinPlayerNative.getAudioBufferPreference());
+    tinPlayerNative.getAudioDiagnostics().then(result => { if (result) setAudioDiagnostics(result); }).catch(() => {});
+  }, [ready]);
+  useEffect(() => {
     const subscription = tinPlayerNative.addMidiMessageListener(message => {
       setMidiCount(n => n + 1);
+      setMidiDispatchDelayMs(message.dispatchDelayMs >= 0 ? message.dispatchDelayMs : null);
       const isCc = message.command === 0xB0;
       const isProgram = message.command === 0xC0;
       if (midiLearn && (isCc || (isProgram && midiLearn.control === "scene"))) {
@@ -378,7 +388,16 @@ export function TinPlayerApp() {
     if (!started) { setEngineStatus("falha ao iniciar"); setNotice("Não foi possível iniciar a saída de áudio Android"); return; }
     tinPlayerNative.playTestTone();
     setEngineStatus("AudioTrack experimental ativo");
-    setNotice("Tom de teste Android iniciado; latência ainda não validada");
+    setNotice("Tom de teste iniciado; medindo buffer e rota de saída");
+    setTimeout(() => { void tinPlayerNative.getAudioDiagnostics().then(result => { if (result) setAudioDiagnostics(result); }).catch(() => {}); }, 250);
+  };
+
+  const selectAudioBuffer = (frames: number) => {
+    if (!tinPlayerNative.configureAudioBuffer(frames)) { setNotice("Não foi possível configurar o buffer de áudio"); return; }
+    setAudioBufferFrames(frames);
+    setAudioDiagnostics(null);
+    setEngineStatus(`Buffer ${frames === 0 ? "automático" : `${frames} frames`} configurado`);
+    setNotice("Buffer salvo. Toque TESTAR para iniciar e conferir o valor efetivo.");
   };
 
   const openSoundFontLibrary = async (trackIndex: number) => {
@@ -634,6 +653,17 @@ export function TinPlayerApp() {
           <View style={styles.settingCard}><View style={styles.settingIcon}><Ionicons name="notifications-off-outline" size={21} color={doNotDisturbActive ? C.green : C.violet} /></View><View style={styles.listText}><Text style={styles.listTitle}>Silenciar notificações</Text><Text style={styles.listSub}>{!notificationPolicyAccess ? "A autorização especial é controlada pelo Android" : doNotDisturbActive ? "Não Perturbe ativo enquanto o app está aberto" : "Acesso concedido; silenciamento desativado"}</Text></View><Pressable onPress={() => { void requestNotificationPolicyAccess(); }} style={styles.filterChip}><Text style={styles.filterText}>{!notificationPolicyAccess ? "PERMITIR" : doNotDisturbActive ? "DESATIVAR" : "ATIVAR"}</Text></Pressable></View>
         </> : null}
         <View style={styles.settingCard}><View style={styles.settingIcon}><Ionicons name="hardware-chip-outline" size={21} color={C.violet} /></View><View style={styles.listText}><Text style={styles.listTitle}>Motor de áudio Android</Text><Text style={styles.listSub}>{Platform.OS === "web" ? "Preview: tom via Web Audio; APK próprio exigido para AudioTrack" : engineStatus === "não iniciado" ? "Protótipo AudioTrack · sem SoundFont/Oboe" : engineStatus}</Text></View><Pressable onPress={() => { void playTestTone(); }} style={styles.filterChip}><Text style={styles.filterText}>TESTAR</Text></Pressable></View>
+        {Platform.OS === "android" && <>
+          <View style={[styles.songSelector, { marginBottom: 10 }]}>
+            <Text style={styles.listTitle}>Buffer de áudio · frames por canal</Text>
+            <Text style={[styles.listSub, { marginTop: 5 }]}>Valores menores podem reduzir o atraso, mas podem causar estalos ou falhas. O app respeita o mínimo informado pelo aparelho; mudar o valor reinicia a saída de áudio.</Text>
+            <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, marginTop: 10 }}>
+              {AUDIO_BUFFER_OPTIONS.map(value => <Pressable key={value} onPress={() => selectAudioBuffer(value)} style={[styles.filterChip, audioBufferFrames === value && styles.filterChipActive]}><Text style={[styles.filterText, audioBufferFrames === value && { color: "white" }]}>{value === 0 ? "Auto" : String(value)}</Text></Pressable>)}
+            </View>
+            <Text style={[styles.listSub, { marginTop: 9 }]}>{audioDiagnostics ? `Saída: ${audioDiagnostics.routedDevice} · ${audioDiagnostics.sampleRate} Hz · mínimo ${audioDiagnostics.deviceFramesPerBurst} frames · buffer real ${audioDiagnostics.bufferFrames || "aguardando teste"} · underruns ${audioDiagnostics.underruns}` : "Toque TESTAR para abrir a saída e consultar os valores efetivos."}</Text>
+          </View>
+          <View style={styles.settingCard}><View style={styles.settingIcon}><Ionicons name="pulse-outline" size={21} color={C.violet} /></View><View style={styles.listText}><Text style={styles.listTitle}>Entrada MIDI · despacho USB</Text><Text style={styles.listSub}>{midiDispatchDelayMs === null ? "Aguardando mensagem MIDI com timestamp válido" : `${midiDispatchDelayMs.toFixed(1)} ms entre timestamp MIDI e processamento nativo. Não mede a latência acústica total.`}</Text></View></View>
+        </>}
         <View style={styles.settingCard}><View style={styles.settingIcon}><Ionicons name="git-network-outline" size={21} color={C.violet} /></View><View style={styles.listText}><Text style={styles.listTitle}>Controladores MIDI</Text><Text style={styles.listSub}>{Platform.OS === "web" ? "MIDI físico exige APK Android" : `${connectedMidiIds.length} conectado(s) · ${midiDevices.length} encontrado(s) · ${midiCount} mensagem(ns)`}</Text></View><Pressable onPress={() => { void scanMidi(); }} style={styles.filterChip}><Text style={styles.filterText}>{scanningMidi ? "BUSCANDO" : "BUSCAR"}</Text></Pressable></View>
         {midiDevices.map(device => <View key={device.id} style={styles.listCard}><View style={styles.listText}><Text style={styles.listTitle}>{device.name}</Text><Text style={styles.listSub}>{device.manufacturer} {device.product} · {device.outputPorts} porta(s) de entrada para o app</Text></View>{connectedMidiIds.includes(device.id) ? <Pressable onPress={() => disconnectMidi(device.id)} style={styles.pendingPill}><Text style={styles.pendingText}>DESCONECTAR</Text></Pressable> : connectingMidiIds.includes(device.id) ? <View style={styles.pendingPill}><Text style={styles.pendingText}>CONECTANDO</Text></View> : <Pressable onPress={() => { void connectMidi(device); }} style={styles.confirmButton}><Text style={styles.confirmText}>CONECTAR</Text></Pressable>}</View>)}
         <View style={styles.settingCard}><View style={styles.settingIcon}><Ionicons name="volume-high-outline" size={21} color={C.violet} /></View><View style={styles.listText}><Text style={styles.listTitle}>Volume master via MIDI</Text><Text style={styles.listSub}>{state.midiMappings["master:masterVolume"] ? `MIDI Learn · CC ${state.midiMappings["master:masterVolume"].cc}` : state.midiMasterVolumeCc === null ? "Controle MIDI desativado" : `Control Change CC ${state.midiMasterVolumeCc} · padrão CC 7`}</Text></View><Pressable onPress={() => { setMidiLearn({ trackId: "master", control: "masterVolume" }); setNotice("Mova um controle CC para aprender o volume master"); }} style={styles.filterChip}><Text style={styles.filterText}>{midiLearn?.trackId === "master" ? "AGUARDANDO…" : "APRENDER"}</Text></Pressable><Pressable onPress={() => patch({ midiMasterVolumeCc: state.midiMasterVolumeCc === null ? 7 : null, midiMappings: Object.fromEntries(Object.entries(state.midiMappings).filter(([key]) => key !== "master:masterVolume")) })} style={styles.filterChip}><Text style={styles.filterText}>{state.midiMasterVolumeCc === null ? "ATIVAR CC 7" : "DESATIVAR"}</Text></Pressable></View>

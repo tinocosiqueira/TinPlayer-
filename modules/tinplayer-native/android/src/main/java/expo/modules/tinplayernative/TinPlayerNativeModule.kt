@@ -125,6 +125,7 @@ private class FluidSynthEngine(private val sampleRate: Int, private val framesPe
   }
 
   fun noteOn(channel: Int, note: Int, velocity: Int) { FluidSynthJni.noteOn(channel, note, velocity) }
+  fun isRunning() = running
   fun noteOff(channel: Int, note: Int) { FluidSynthJni.noteOff(channel, note) }
   fun controlChange(channel: Int, control: Int, value: Int) { FluidSynthJni.controlChange(channel, control, value) }
   fun programChange(channel: Int, program: Int) { FluidSynthJni.programChange(channel, program) }
@@ -145,7 +146,8 @@ private class FluidSynthEngine(private val sampleRate: Int, private val framesPe
     "framesPerBurst" to framesPerBurst,
     "bufferFrames" to (track?.bufferSizeInFrames ?: 0),
     "underruns" to (track?.underrunCount ?: 0),
-    "lowLatencyRequested" to (Build.VERSION.SDK_INT >= 26)
+    "lowLatencyRequested" to (Build.VERSION.SDK_INT >= 26),
+    "routedDevice" to (track?.routedDevice?.productName?.toString() ?: "não detectada")
   )
   fun loadSoundFont(path: String): Int = FluidSynthJni.loadSoundFont(path)
 
@@ -280,8 +282,16 @@ class TinPlayerNativeModule : Module() {
   private val engineLock = Any()
   @Volatile private var outputSampleRate = 48_000
   @Volatile private var outputFramesPerBurst = 192
+  @Volatile private var requestedBufferFrames = 0
+  private val bufferOptions = setOf(0, 64, 96, 128, 192, 256, 384, 512, 768, 1_024)
+  private fun refreshAudioProperties(context: Context) {
+    val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+    outputSampleRate = audioManager?.getProperty(AudioManager.PROPERTY_OUTPUT_SAMPLE_RATE)?.toIntOrNull()?.takeIf { it in 8_000..192_000 } ?: 48_000
+    outputFramesPerBurst = audioManager?.getProperty(AudioManager.PROPERTY_OUTPUT_FRAMES_PER_BUFFER)?.toIntOrNull()?.coerceIn(64, 2_048) ?: 192
+  }
+  private fun effectiveRenderFrames() = if (requestedBufferFrames == 0) outputFramesPerBurst else maxOf(requestedBufferFrames, outputFramesPerBurst)
   private fun getOrCreateEngine(): FluidSynthEngine = synchronized(engineLock) {
-    engine ?: FluidSynthEngine(outputSampleRate, outputFramesPerBurst).also { engine = it }
+    engine ?: FluidSynthEngine(outputSampleRate, effectiveRenderFrames()).also { engine = it }
   }
   @Volatile private var trackMidiConfigs = Array(MAX_TRACKS) { index -> TrackMidiConfig(channel = index + 1) }
   private val activeMidiNotes = ConcurrentHashMap<String, RoutedMidiNote>()
@@ -381,9 +391,8 @@ class TinPlayerNativeModule : Module() {
 
     OnCreate {
       val context = appContext.reactContext ?: return@OnCreate
-      val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
-      outputSampleRate = audioManager?.getProperty(AudioManager.PROPERTY_OUTPUT_SAMPLE_RATE)?.toIntOrNull()?.takeIf { it in 8_000..192_000 } ?: 48_000
-      outputFramesPerBurst = audioManager?.getProperty(AudioManager.PROPERTY_OUTPUT_FRAMES_PER_BUFFER)?.toIntOrNull()?.coerceIn(64, 2_048) ?: 192
+      refreshAudioProperties(context)
+      requestedBufferFrames = context.getSharedPreferences("tinplayer-audio", Context.MODE_PRIVATE).getInt("buffer_frames", 0).let { if (it in bufferOptions) it else 0 }
       midiManager = context.getSystemService(Context.MIDI_SERVICE) as? MidiManager
       midiManager?.registerDeviceCallback(deviceListener, null)
     }
@@ -408,6 +417,13 @@ class TinPlayerNativeModule : Module() {
     }
 
     AsyncFunction("startAudio") {
+      appContext.reactContext?.let { context -> synchronized(engineLock) {
+        if (engine?.isRunning() != true) {
+          engine?.stop()
+          engine = null
+          refreshAudioProperties(context)
+        }
+      } }
       val current = getOrCreateEngine()
       val started = current.start()
       if (started) trackMidiConfigs.forEachIndexed { index, config -> current.setPitchBendSensitivity(index, config.bendRange) }
@@ -415,7 +431,22 @@ class TinPlayerNativeModule : Module() {
     }
 
     AsyncFunction("getAudioDiagnostics") {
-      getOrCreateEngine().diagnostics()
+      getOrCreateEngine().diagnostics() + mapOf("requestedBufferFrames" to requestedBufferFrames, "deviceFramesPerBurst" to outputFramesPerBurst)
+    }
+
+    Function("getAudioBufferPreference") { requestedBufferFrames }
+
+    Function("configureAudioBuffer") { requested: Int ->
+      require(requested in bufferOptions) { "Buffer não suportado" }
+      val context = appContext.reactContext ?: return@Function false
+      synchronized(engineLock) {
+        engine?.stop()
+        engine = null
+        refreshAudioProperties(context)
+        requestedBufferFrames = requested
+        context.getSharedPreferences("tinplayer-audio", Context.MODE_PRIVATE).edit().putInt("buffer_frames", requested).apply()
+      }
+      true
     }
 
     AsyncFunction("importSoundFont") { uriValue: String ->
@@ -563,6 +594,7 @@ class TinPlayerNativeModule : Module() {
             sendEvent("onMidiMessage", mapOf(
               "status" to status, "command" to command, "channel" to channel,
               "data1" to data1, "data2" to data2, "timestamp" to timestamp,
+              "dispatchDelayMs" to if (timestamp > 0) ((System.nanoTime() - timestamp).coerceAtLeast(0L) / 1_000_000.0) else -1.0,
               "deviceId" to deviceId, "deviceKey" to sourceDeviceKey
             ))
           }

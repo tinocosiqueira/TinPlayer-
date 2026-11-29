@@ -17,6 +17,7 @@ export type MidiMessage = {
   data1: number;
   data2: number;
   timestamp: number;
+  dispatchDelayMs: number;
   deviceId: number;
   deviceKey: string;
 };
@@ -35,6 +36,9 @@ export type AudioDiagnostics = {
   bufferFrames: number;
   underruns: number;
   lowLatencyRequested: boolean;
+  requestedBufferFrames: number;
+  deviceFramesPerBurst: number;
+  routedDevice: string;
 };
 
 type NativeTinPlayerModule = {
@@ -51,6 +55,8 @@ type NativeTinPlayerModule = {
   setMasterVolume(percent: number): void;
   setMasterVolumeMidiCc(cc: number): void;
   getAudioDiagnostics(): Promise<AudioDiagnostics>;
+  getAudioBufferPreference(): number;
+  configureAudioBuffer(frames: number): boolean;
   playTestTone(note: number, durationMs: number): void;
   stopAudio(): void;
   scanMidiDevices(): Promise<MidiDeviceInfo[]>;
@@ -110,6 +116,12 @@ export const tinPlayerNative = {
   async getAudioDiagnostics() {
     if (!nativeModule) return null;
     return nativeModule.getAudioDiagnostics();
+  },
+  getAudioBufferPreference() {
+    return nativeModule ? nativeModule.getAudioBufferPreference() : 0;
+  },
+  configureAudioBuffer(frames: number) {
+    return nativeModule ? nativeModule.configureAudioBuffer(frames) : false;
   },
   stopAudio() {
     nativeModule?.stopAudio();
