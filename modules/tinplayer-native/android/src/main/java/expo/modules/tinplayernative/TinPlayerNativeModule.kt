@@ -24,6 +24,7 @@ import expo.modules.kotlin.Promise
 import java.util.concurrent.ConcurrentHashMap
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.io.BufferedInputStream
 import java.io.File
 import java.util.UUID
 
@@ -258,8 +259,7 @@ class TinPlayerNativeModule : Module() {
 
   private fun importSoundFontFile(context: Context, uriValue: String): Map<String, Any> {
     val source = Uri.parse(uriValue)
-    val displayName = sourceDisplayName(context, source)?.trim()?.trimEnd('.')
-      ?: throw IllegalArgumentException("Não foi possível identificar o arquivo escolhido")
+    val displayName = sourceDisplayName(context, source)?.trim()?.trimEnd('.')?.takeIf { it.isNotBlank() } ?: "SoundFont"
     val nameSuffix = if (displayName.contains('.')) displayName.substringAfterLast('.').trim().lowercase() else ""
     val mimeSuffix = when (runCatching { context.contentResolver.getType(source)?.lowercase() }.getOrNull()) {
       "application/x-sf2", "audio/x-sf2", "audio/sf2", "application/x-soundfont", "audio/x-soundfont" -> "sf2"
@@ -267,17 +267,38 @@ class TinPlayerNativeModule : Module() {
       else -> null
     }
     val hasSoundFontExtension = nameSuffix == "sf2" || nameSuffix == "sf3"
-    val suffix = if (hasSoundFontExtension) nameSuffix else mimeSuffix
-    require(suffix != null) { "Formato não suportado: selecione um arquivo com extensão .sf2 ou .sf3 (nome recebido: $displayName)" }
-    val directory = soundFontDirectory(context)
-    val safeBaseName = displayName.replace(Regex("[^A-Za-z0-9._ -]"), "_").trim().take(150)
-    val safeName = if (hasSoundFontExtension) safeBaseName else "$safeBaseName.$suffix"
-    val destination = File(directory, "${UUID.randomUUID()}_$safeName")
-    val input = when (source.scheme) {
+    val sourceInput = when (source.scheme) {
       "content" -> context.contentResolver.openInputStream(source)
       "file" -> File(source.path ?: throw IllegalArgumentException("URI de arquivo inválida")).inputStream()
       else -> throw IllegalArgumentException("Apenas URI content:// ou file:// é aceita")
     } ?: throw IllegalArgumentException("Não foi possível ler o arquivo selecionado")
+    val input = BufferedInputStream(sourceInput)
+    input.mark(12)
+    val header = ByteArray(12)
+    var headerSize = 0
+    while (headerSize < header.size) {
+      val count = input.read(header, headerSize, header.size - headerSize)
+      if (count <= 0) break
+      headerSize += count
+    }
+    input.reset()
+    val hasRiffSoundFontHeader = headerSize == 12 &&
+      String(header, 0, 4, Charsets.US_ASCII) == "RIFF" &&
+      String(header, 8, 4, Charsets.US_ASCII) == "sfbk"
+    val suffix = when {
+      hasSoundFontExtension -> nameSuffix
+      mimeSuffix != null -> mimeSuffix
+      hasRiffSoundFontHeader -> "sf2"
+      else -> null
+    }
+    if (suffix == null) {
+      input.close()
+      throw IllegalArgumentException("Arquivo não reconhecido como SoundFont: esperado SF2/SF3 (assinatura RIFF/sfbk), recebido '$displayName'")
+    }
+    val directory = soundFontDirectory(context)
+    val safeBaseName = displayName.replace(Regex("[^A-Za-z0-9._ -]"), "_").trim().take(150).ifBlank { "SoundFont" }
+    val safeName = if (hasSoundFontExtension) safeBaseName else "$safeBaseName.$suffix"
+    val destination = File(directory, "${UUID.randomUUID()}_$safeName")
     try {
       input.use { inputStream -> destination.outputStream().use { output -> inputStream.copyTo(output) } }
     } catch (error: Throwable) {
