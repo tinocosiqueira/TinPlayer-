@@ -28,12 +28,17 @@ export type SoundFontEntry = {
   path: string;
   format: "SF2" | "SF3";
   sizeBytes: number;
+  persistentUri?: string;
 };
 
 export type AudioDiagnostics = {
   sampleRate: number;
   framesPerBurst: number;
+  renderFrames: number;
   bufferFrames: number;
+  bufferCapacityFrames: number;
+  bufferDurationMs: number;
+  renderBlockDurationMs: number;
   underruns: number;
   lowLatencyRequested: boolean;
   requestedBufferFrames: number;
@@ -47,6 +52,9 @@ type NativeTinPlayerModule = {
   setDoNotDisturbEnabled(enabled: boolean): boolean;
   startAudio(): Promise<boolean>;
   importSoundFont(uri: string): Promise<SoundFontEntry>;
+  importSoundFontToDirectory(uri: string, directoryUri: string): Promise<SoundFontEntry>;
+  getDocumentDisplayName(uri: string): Promise<string>;
+  getInitialSharedFileUri(): string | null;
   listSoundFonts(): Promise<SoundFontEntry[]>;
   assignSoundFont(trackIndex: number, path: string): Promise<boolean>;
   configureTrackMidi(trackIndex: number, enabled: boolean, channel: number, octaveShift: number, lowNote: number, highNote: number, pitchBendRange: number, deviceId: number): void;
@@ -67,6 +75,7 @@ type NativeTinPlayerModule = {
 type TinPlayerEvents = {
   onMidiMessage: (message: MidiMessage) => void;
   onMidiDevicesChanged: () => void;
+  onSharedFileReceived: (event: { uri: string }) => void;
 };
 
 const nativeModule = requireOptionalNativeModule<NativeTinPlayerModule>("TinPlayerNative");
@@ -91,6 +100,17 @@ export const tinPlayerNative = {
   async importSoundFont(uri: string) {
     if (!nativeModule) throw new Error("Módulo Android não disponível");
     return nativeModule.importSoundFont(uri);
+  },
+  async importSoundFontToDirectory(uri: string, directoryUri: string) {
+    if (!nativeModule) throw new Error("Módulo Android não disponível");
+    return nativeModule.importSoundFontToDirectory(uri, directoryUri);
+  },
+  async getDocumentDisplayName(uri: string) {
+    if (!nativeModule) return "";
+    return nativeModule.getDocumentDisplayName(uri);
+  },
+  getInitialSharedFileUri() {
+    return nativeModule ? nativeModule.getInitialSharedFileUri() : null;
   },
   async listSoundFonts() {
     return nativeModule ? nativeModule.listSoundFonts() : [];
@@ -143,5 +163,8 @@ export const tinPlayerNative = {
   },
   addMidiDevicesChangedListener(listener: () => void) {
     return emitter?.addListener("onMidiDevicesChanged", listener) ?? { remove() {} };
+  },
+  addSharedFileReceivedListener(listener: (uri: string) => void) {
+    return emitter?.addListener("onSharedFileReceived", event => listener(event.uri)) ?? { remove() {} };
   },
 };

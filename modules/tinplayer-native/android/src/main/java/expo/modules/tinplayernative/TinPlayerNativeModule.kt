@@ -16,6 +16,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.Process
 import android.net.Uri
+import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import android.provider.Settings
 import expo.modules.kotlin.modules.Module
@@ -30,8 +31,12 @@ import java.util.UUID
 
 private const val MAX_TRACKS = 16
 
-/** FluidSynth PCM blocks are rendered off the UI thread and streamed through Android AudioTrack. */
-private class FluidSynthEngine(private val sampleRate: Int, private val framesPerBurst: Int) {
+/** Render one hardware-sized quantum while AudioTrack maintains its independently configured queue. */
+private class FluidSynthEngine(
+  private val sampleRate: Int,
+  private val renderFramesPerBurst: Int,
+  private val targetBufferFrames: Int
+) {
   @Volatile private var running = false
   @Volatile private var masterVolumePercent = 100
   private var track: AudioTrack? = null
@@ -69,7 +74,7 @@ private class FluidSynthEngine(private val sampleRate: Int, private val framesPe
       created.release()
       return false
     }
-    if (Build.VERSION.SDK_INT >= 23) created.setBufferSizeInFrames(framesPerBurst.coerceIn(64, 2_048))
+    if (Build.VERSION.SDK_INT >= 23) created.setBufferSizeInFrames(targetBufferFrames.coerceIn(64, 2_048))
     return try {
       if (!FluidSynthJni.initialize(sampleRate)) { created.release(); return false }
       track = created
@@ -89,7 +94,7 @@ private class FluidSynthEngine(private val sampleRate: Int, private val framesPe
   }
 
   private fun renderLoop(output: AudioTrack) {
-    val renderFrames = framesPerBurst.coerceIn(64, 2_048)
+    val renderFrames = renderFramesPerBurst.coerceIn(64, 512)
     val buffer = ByteBuffer.allocateDirect(renderFrames * 2 * 2).order(ByteOrder.nativeOrder())
     val samples = buffer.asShortBuffer()
     try {
@@ -144,8 +149,12 @@ private class FluidSynthEngine(private val sampleRate: Int, private val framesPe
   fun setMasterVolume(percent: Int) { masterVolumePercent = percent.coerceIn(0, 100) }
   fun diagnostics(): Map<String, Any> = mapOf(
     "sampleRate" to sampleRate,
-    "framesPerBurst" to framesPerBurst,
+    "framesPerBurst" to renderFramesPerBurst,
+    "renderFrames" to renderFramesPerBurst,
     "bufferFrames" to (track?.bufferSizeInFrames ?: 0),
+    "bufferCapacityFrames" to (track?.bufferCapacityInFrames ?: 0),
+    "bufferDurationMs" to ((track?.bufferSizeInFrames ?: 0) * 1_000.0 / sampleRate),
+    "renderBlockDurationMs" to (renderFramesPerBurst * 1_000.0 / sampleRate),
     "underruns" to (track?.underrunCount ?: 0),
     "lowLatencyRequested" to (Build.VERSION.SDK_INT >= 26),
     "routedDevice" to (track?.routedDevice?.productName?.toString() ?: "não detectada")
@@ -232,6 +241,17 @@ class TinPlayerNativeModule : Module() {
   private var previousInterruptionFilter: Int? = null
   private var previousNotificationPolicy: NotificationManager.Policy? = null
   private var dndAppliedByTinPlayer = false
+  @Volatile private var pendingSharedFileUri: String? = null
+
+  @Suppress("DEPRECATION")
+  private fun sharedFileUri(intent: Intent?): String? {
+    if (intent == null) return null
+    val uri = intent.data
+      ?: intent.clipData?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.uri
+      ?: if (Build.VERSION.SDK_INT >= 33) intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+      else intent.getParcelableExtra(Intent.EXTRA_STREAM) as? Uri
+    return uri?.takeIf { it.scheme == "content" || it.scheme == "file" }?.toString()
+  }
 
   private fun soundFontDirectory(context: Context) = File(context.filesDir, "soundfonts").apply { mkdirs() }
 
@@ -257,7 +277,7 @@ class TinPlayerNativeModule : Module() {
     return providerName ?: Uri.decode(source.lastPathSegment ?: "").substringAfterLast('/').takeIf { it.isNotBlank() }
   }
 
-  private fun importSoundFontFile(context: Context, uriValue: String): Map<String, Any> {
+  private fun importSoundFontFile(context: Context, uriValue: String, libraryTreeUri: String? = null): Map<String, Any> {
     val source = Uri.parse(uriValue)
     val displayName = sourceDisplayName(context, source)?.trim()?.trimEnd('.')?.takeIf { it.isNotBlank() } ?: "SoundFont"
     val nameSuffix = if (displayName.contains('.')) displayName.substringAfterLast('.').trim().lowercase() else ""
@@ -286,8 +306,8 @@ class TinPlayerNativeModule : Module() {
       String(header, 0, 4, Charsets.US_ASCII) == "RIFF" &&
       String(header, 8, 4, Charsets.US_ASCII) == "sfbk"
     val suffix = when {
-      hasSoundFontExtension -> nameSuffix
-      mimeSuffix != null -> mimeSuffix
+      hasRiffSoundFontHeader && hasSoundFontExtension -> nameSuffix
+      hasRiffSoundFontHeader && mimeSuffix != null -> mimeSuffix
       hasRiffSoundFontHeader -> "sf2"
       else -> null
     }
@@ -305,7 +325,25 @@ class TinPlayerNativeModule : Module() {
       destination.delete()
       throw error
     }
-    return soundFontEntry(destination)
+    val entry = soundFontEntry(destination).toMutableMap()
+    if (!libraryTreeUri.isNullOrBlank()) {
+      val persistentUri = runCatching {
+        val tree = Uri.parse(libraryTreeUri)
+        val rootDocument = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
+        val stored = DocumentsContract.createDocument(
+          context.contentResolver,
+          rootDocument,
+          if (suffix == "sf3") "audio/x-sf3" else "audio/x-sf2",
+          "${UUID.randomUUID().toString().take(8)}_$safeName"
+        ) ?: throw IllegalStateException("O provedor não criou o arquivo SoundFont")
+        context.contentResolver.openOutputStream(stored, "w")?.use { output ->
+          destination.inputStream().use { sourceStream -> sourceStream.copyTo(output) }
+        } ?: throw IllegalStateException("Não foi possível gravar no diretório selecionado")
+        stored.toString()
+      }.getOrNull()
+      if (persistentUri != null) entry["persistentUri"] = persistentUri
+    }
+    return entry
   }
 
   private data class TrackMidiConfig(val enabled: Boolean = true, val channel: Int = 1, val octave: Int = 0, val low: Int = 0, val high: Int = 127, val bendRange: Int = 2, val deviceId: Int? = null)
@@ -322,9 +360,14 @@ class TinPlayerNativeModule : Module() {
     outputSampleRate = audioManager?.getProperty(AudioManager.PROPERTY_OUTPUT_SAMPLE_RATE)?.toIntOrNull()?.takeIf { it in 8_000..192_000 } ?: 48_000
     outputFramesPerBurst = audioManager?.getProperty(AudioManager.PROPERTY_OUTPUT_FRAMES_PER_BUFFER)?.toIntOrNull()?.coerceIn(64, 2_048) ?: 192
   }
-  private fun effectiveRenderFrames() = if (requestedBufferFrames == 0) outputFramesPerBurst else maxOf(requestedBufferFrames, outputFramesPerBurst)
+  private fun effectiveRenderFrames() = outputFramesPerBurst.coerceIn(64, 512)
+  private fun effectiveTargetBufferFrames() = if (requestedBufferFrames == 0) {
+    maxOf(outputFramesPerBurst * 2, 192).coerceAtMost(2_048)
+  } else {
+    maxOf(requestedBufferFrames, outputFramesPerBurst).coerceAtMost(2_048)
+  }
   private fun getOrCreateEngine(): FluidSynthEngine = synchronized(engineLock) {
-    engine ?: FluidSynthEngine(outputSampleRate, effectiveRenderFrames()).also { engine = it }
+    engine ?: FluidSynthEngine(outputSampleRate, effectiveRenderFrames(), effectiveTargetBufferFrames()).also { engine = it }
   }
   @Volatile private var trackMidiConfigs = Array(MAX_TRACKS) { index -> TrackMidiConfig(channel = index + 1) }
   private val activeMidiNotes = ConcurrentHashMap<String, RoutedMidiNote>()
@@ -380,7 +423,7 @@ class TinPlayerNativeModule : Module() {
 
   override fun definition() = ModuleDefinition {
     Name("TinPlayerNative")
-    Events("onMidiMessage", "onMidiDevicesChanged")
+    Events("onMidiMessage", "onMidiDevicesChanged", "onSharedFileReceived")
 
     Function("hasNotificationPolicyAccess") {
       val context = appContext.reactContext ?: return@Function false
@@ -424,10 +467,19 @@ class TinPlayerNativeModule : Module() {
 
     OnCreate {
       val context = appContext.reactContext ?: return@OnCreate
+      pendingSharedFileUri = sharedFileUri(appContext.currentActivity?.intent)
       refreshAudioProperties(context)
       requestedBufferFrames = context.getSharedPreferences("tinplayer-audio", Context.MODE_PRIVATE).getInt("buffer_frames", 0).let { if (it in bufferOptions) it else 0 }
       midiManager = context.getSystemService(Context.MIDI_SERVICE) as? MidiManager
       midiManager?.registerDeviceCallback(deviceListener, null)
+    }
+
+    OnNewIntent { intent ->
+      val uri = sharedFileUri(intent)
+      if (uri != null) {
+        pendingSharedFileUri = uri
+        sendEvent("onSharedFileReceived", mapOf("uri" to uri))
+      }
     }
 
     OnDestroy {
@@ -487,6 +539,20 @@ class TinPlayerNativeModule : Module() {
       importSoundFontFile(context, uriValue)
     }
 
+    AsyncFunction("importSoundFontToDirectory") { uriValue: String, directoryUri: String ->
+      val context = appContext.reactContext ?: throw IllegalStateException("Contexto Android indisponível")
+      importSoundFontFile(context, uriValue, directoryUri)
+    }
+
+    AsyncFunction("getDocumentDisplayName") { uriValue: String ->
+      val context = appContext.reactContext ?: throw IllegalStateException("Contexto Android indisponível")
+      sourceDisplayName(context, Uri.parse(uriValue)) ?: ""
+    }
+
+    Function("getInitialSharedFileUri") {
+      pendingSharedFileUri.also { pendingSharedFileUri = null }
+    }
+
     AsyncFunction("listSoundFonts") {
       val context = appContext.reactContext ?: throw IllegalStateException("Contexto Android indisponível")
       soundFontDirectory(context).listFiles()
@@ -499,12 +565,18 @@ class TinPlayerNativeModule : Module() {
     AsyncFunction("assignSoundFont") { trackIndex: Int, path: String ->
       require(trackIndex in 0 until MAX_TRACKS) { "Pista SoundFont inválida" }
       val context = appContext.reactContext ?: throw IllegalStateException("Contexto Android indisponível")
-      val directory = soundFontDirectory(context).canonicalFile
-      val file = File(path).canonicalFile
-      require(file.parentFile == directory && file.isFile && file.extension.lowercase() in listOf("sf2", "sf3")) {
-        "Selecione um arquivo da biblioteca SoundFont privada do TinPlayer"
+      val localPath = if (path.startsWith("content://") || path.startsWith("file://")) {
+        importSoundFontFile(context, path)["path"] as? String
+          ?: throw IllegalArgumentException("Não foi possível copiar o SoundFont escolhido")
+      } else {
+        val directory = soundFontDirectory(context).canonicalFile
+        val file = File(path).canonicalFile
+        require(file.parentFile == directory && file.isFile && file.extension.lowercase() in listOf("sf2", "sf3")) {
+          "Selecione um arquivo da biblioteca SoundFont do TinPlayer"
+        }
+        file.absolutePath
       }
-      getOrCreateEngine().assignSoundFont(trackIndex, file.absolutePath, trackMidiConfigs[trackIndex].bendRange)
+      getOrCreateEngine().assignSoundFont(trackIndex, localPath, trackMidiConfigs[trackIndex].bendRange)
     }
 
     Function("setTrackMidiRouting") { channels: List<Int> ->

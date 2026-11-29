@@ -11,6 +11,7 @@ import { routeMidiNote } from "@/lib/tinplayer/midi";
 import { activateKeepAwakeAsync, deactivateKeepAwake } from "expo-keep-awake";
 import * as Notifications from "expo-notifications";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { getExternalLibraryDirectory, listSoundFontsInDirectory, readLatestSessionBackup, requestExternalLibraryDirectory, saveSessionBackup } from "@/lib/tinplayer/externalLibrary";
 
 const C = { bg: "#0C0D12", panel: "#171923", panel2: "#20232E", line: "#303342", text: "#F7F6FA", muted: "#A8ACBC", violet: "#9A40F2", violet2: "#6D24E6", green: "#25D78A", red: "#E3485B" };
 type Page = "Mixer" | "Cenas" | "Performances" | "Biblioteca" | "Configurações";
@@ -60,11 +61,13 @@ export function TinPlayerApp() {
   const [midiDispatchDelayMs, setMidiDispatchDelayMs] = useState<number | null>(null);
   const [audioBufferFrames, setAudioBufferFrames] = useState(0);
   const [audioDiagnostics, setAudioDiagnostics] = useState<AudioDiagnostics | null>(null);
+  const [externalLibraryDirectory, setExternalLibraryDirectory] = useState<string | null>(null);
   const [scanningMidi, setScanningMidi] = useState(false);
   const [midiLearn, setMidiLearn] = useState<{ trackId: string; control: MidiLearnControl } | null>(null);
   const [libraryTarget, setLibraryTarget] = useState(0);
   const [editingSceneId, setEditingSceneId] = useState<string | null>(null);
   const [editingPerformanceId, setEditingPerformanceId] = useState<string | null>(null);
+  const libraryPromptedRef = useRef(false);
   useEffect(() => {
     if (Platform.OS !== "android") return;
     const subscription = BackHandler.addEventListener("hardwareBackPress", () => {
@@ -245,8 +248,24 @@ export function TinPlayerApp() {
     const subscription = AppState.addEventListener("change", next => { if (next === "active") syncDnd(); });
     return () => { alive = false; subscription.remove(); };
   }, [notificationResolved]);
-  useEffect(() => { let alive = true; loadTinPlayerState().then(saved => { if (alive) { setState(saved); setReady(true); } }); return () => { alive = false; }; }, []);
+  useEffect(() => {
+    let alive = true;
+    Promise.all([loadTinPlayerState(), getExternalLibraryDirectory()]).then(([saved, directory]) => {
+      if (!alive) return;
+      setState(saved);
+      setExternalLibraryDirectory(directory);
+      setReady(true);
+    });
+    return () => { alive = false; };
+  }, []);
   useEffect(() => { if (ready) saveTinPlayerState(state).catch(() => setNotice("Falha ao salvar sessão local")); }, [state, ready]);
+  useEffect(() => {
+    if (!ready || Platform.OS !== "android" || !externalLibraryDirectory) return;
+    const timer = setTimeout(() => {
+      void saveSessionBackup(externalLibraryDirectory, state).catch(() => setNotice("Não foi possível salvar o backup no diretório escolhido; a sessão continua no armazenamento do app"));
+    }, 800);
+    return () => clearTimeout(timer);
+  }, [ready, externalLibraryDirectory, state]);
   useEffect(() => { if (!notice) return; const timer = setTimeout(() => setNotice(""), 2500); return () => clearTimeout(timer); }, [notice]);
   useEffect(() => {
     if (!ready || Platform.OS !== "android" || !tinPlayerNative.isAvailable) return;
@@ -309,28 +328,80 @@ export function TinPlayerApp() {
     });
     return () => subscription.remove();
   }, [state.tracks, state.midiMasterVolumeCc, state.midiMappings, midiLearn]);
+  const refreshSoundFontLibrary = useCallback(async (directory = externalLibraryDirectory) => {
+    const internalEntries = await tinPlayerNative.listSoundFonts();
+    const externalEntries = directory
+      ? await listSoundFontsInDirectory(directory, uri => tinPlayerNative.getDocumentDisplayName(uri))
+      : [];
+    const externalNames = new Set(externalEntries.map(entry => entry.name.toLowerCase()));
+    setSoundFonts([...externalEntries, ...internalEntries.filter(entry => !externalNames.has(entry.name.toLowerCase()))]);
+  }, [externalLibraryDirectory]);
   useEffect(() => {
     if (!ready || Platform.OS === "web" || !tinPlayerNative.isAvailable) return;
-    tinPlayerNative.listSoundFonts().then(setSoundFonts).catch(() => setNotice("Não foi possível abrir a biblioteca SoundFont"));
-  }, [ready]);
+    void refreshSoundFontLibrary().catch(() => setNotice("Não foi possível abrir a biblioteca SoundFont; confirme o acesso à pasta escolhida"));
+  }, [ready, refreshSoundFontLibrary]);
+  const chooseExternalLibraryDirectory = useCallback(async () => {
+    try {
+      const directory = await requestExternalLibraryDirectory();
+      if (!directory) { setNotice("A pasta não foi autorizada; a biblioteca privada do app continua disponível"); return; }
+      setExternalLibraryDirectory(directory);
+      await refreshSoundFontLibrary(directory);
+      setNotice("Pasta selecionada. SF2/SF3 encontrados nela e nas subpastas aparecem na biblioteca; cenas e performances serão salvas como backup.");
+    } catch {
+      setNotice("Não foi possível acessar a pasta selecionada. Escolha uma pasta comum ou outro volume SD.");
+    }
+  }, [refreshSoundFontLibrary]);
+  const restoreExternalSession = useCallback(async () => {
+    if (!externalLibraryDirectory) return;
+    try {
+      const restored = await readLatestSessionBackup(externalLibraryDirectory, uri => tinPlayerNative.getDocumentDisplayName(uri));
+      if (!restored || typeof restored !== "object" || !Array.isArray((restored as TinPlayerState).performances)) {
+        setNotice("Não há backup TinPlayer válido nessa pasta");
+        return;
+      }
+      Alert.alert("Restaurar backup?", "A sessão atual será substituída pela cópia mais recente encontrada na pasta selecionada.", [
+        { text: "Cancelar", style: "cancel" },
+        { text: "Restaurar", style: "destructive", onPress: () => { setState(restored as TinPlayerState); setNotice("Backup da sessão restaurado"); } },
+      ]);
+    } catch {
+      setNotice("Não foi possível ler backups da pasta autorizada");
+    }
+  }, [externalLibraryDirectory]);
+  useEffect(() => {
+    if (!ready || Platform.OS !== "android" || externalLibraryDirectory || libraryPromptedRef.current) return;
+    libraryPromptedRef.current = true;
+    Alert.alert(
+      "Escolher pasta do TinPlayer",
+      "Você pode escolher uma pasta de memória interna ou cartão SD para a biblioteca de SoundFonts e para backups de cenas e performances. O Android limita o acesso à árvore que você selecionar.",
+      [
+        { text: "Depois", style: "cancel" },
+        { text: "Escolher pasta", onPress: () => { void chooseExternalLibraryDirectory(); } },
+      ]
+    );
+  }, [ready, externalLibraryDirectory, chooseExternalLibraryDirectory]);
   const importReceivedSoundFont = useCallback(async (uri: string) => {
     if (Platform.OS !== "android" || !tinPlayerNative.isAvailable || !/^(content|file):\/\//i.test(uri) || receivedSoundFontUris.current.has(uri)) return;
     receivedSoundFontUris.current.add(uri);
     try {
-      const loaded = await tinPlayerNative.importSoundFont(uri);
-      setSoundFonts(await tinPlayerNative.listSoundFonts());
-      setNotice(`${loaded.name} foi copiado para a biblioteca SoundFonts do TinPlayer`);
+      const loaded = externalLibraryDirectory
+        ? await tinPlayerNative.importSoundFontToDirectory(uri, externalLibraryDirectory)
+        : await tinPlayerNative.importSoundFont(uri);
+      await refreshSoundFontLibrary();
+      setNotice(loaded.persistentUri ? `${loaded.name} foi salvo na pasta do TinPlayer e preparado para uso` : `${loaded.name} foi copiado para o armazenamento privado do TinPlayer`);
     } catch (error) {
       setNotice(error instanceof Error ? error.message : "Não foi possível importar o SoundFont recebido");
     }
-  }, []);
+  }, [externalLibraryDirectory, refreshSoundFontLibrary]);
   useEffect(() => {
     if (!ready || Platform.OS !== "android") return;
     let active = true;
     const accept = (uri: string) => { if (active) void importReceivedSoundFont(uri); };
-    void Linking.getInitialURL().then(uri => { if (uri) accept(uri); }).catch(() => {});
+    const initialSharedUri = tinPlayerNative.getInitialSharedFileUri();
+    if (initialSharedUri) accept(initialSharedUri);
+    void Linking.getInitialURL().then(uri => { if (uri && /^(content|file):\/\//i.test(uri)) accept(uri); }).catch(() => {});
     const subscription = Linking.addEventListener("url", event => accept(event.url));
-    return () => { active = false; subscription.remove(); };
+    const sharedSubscription = tinPlayerNative.addSharedFileReceivedListener(accept);
+    return () => { active = false; subscription.remove(); sharedSubscription.remove(); };
   }, [ready, importReceivedSoundFont]);
   useEffect(() => {
     if (!ready || Platform.OS === "web") return;
@@ -375,17 +446,19 @@ export function TinPlayerApp() {
       const result = await DocumentPicker.getDocumentAsync({ type: "*/*", copyToCacheDirectory: true, multiple: false });
       if (result.canceled || !result.assets[0]) return;
       const asset = result.assets[0];
-      const loaded = await tinPlayerNative.importSoundFont(asset.uri);
-      const updated = await tinPlayerNative.listSoundFonts();
-      setSoundFonts(updated);
+      const loaded = externalLibraryDirectory
+        ? await tinPlayerNative.importSoundFontToDirectory(asset.uri, externalLibraryDirectory)
+        : await tinPlayerNative.importSoundFont(asset.uri);
+      await refreshSoundFontLibrary();
+      const selectedPath = loaded.persistentUri ?? loaded.path;
       if (soundFontTarget !== null) {
-        const ok = await tinPlayerNative.assignSoundFont(soundFontTarget, loaded.path);
+        const ok = await tinPlayerNative.assignSoundFont(soundFontTarget, selectedPath);
         if (!ok) throw new Error("O arquivo foi importado, mas não pôde ser atribuído à pista");
         const track = state.tracks[soundFontTarget];
-        if (track) updateTrack(track.id, { soundFontId: loaded.id, soundFontName: loaded.name, soundFontPath: loaded.path });
+        if (track) updateTrack(track.id, { soundFontId: loaded.id, soundFontName: loaded.name, soundFontPath: selectedPath });
         setSoundFontModal(false);
-        setNotice(`${loaded.name} atribuído à Pista ${soundFontTarget + 1}`);
-      } else setNotice(`SoundFont importado para a biblioteca: ${loaded.name}`);
+        setNotice(`${loaded.name} atribuído à Pista ${soundFontTarget + 1}${loaded.persistentUri ? " e salvo na pasta escolhida" : " (armazenamento privado)"}`);
+      } else setNotice(`SoundFont importado para a biblioteca: ${loaded.name}${loaded.persistentUri ? " · pasta selecionada" : " · armazenamento privado"}`);
     } catch (error) {
       setNotice(error instanceof Error ? error.message : "Falha ao carregar SoundFont");
     }
@@ -422,7 +495,7 @@ export function TinPlayerApp() {
   const openSoundFontLibrary = async (trackIndex: number) => {
     setSoundFontTarget(trackIndex);
     if (Platform.OS === "web" || !tinPlayerNative.isAvailable) { setSoundFontModal(true); return; }
-    try { setSoundFonts(await tinPlayerNative.listSoundFonts()); setSoundFontModal(true); }
+    try { await refreshSoundFontLibrary(); setSoundFontModal(true); }
     catch { setNotice("Não foi possível listar a biblioteca SoundFont"); }
   };
 
@@ -672,6 +745,14 @@ export function TinPlayerApp() {
           <View style={styles.settingCard}><View style={styles.settingIcon}><Ionicons name="notifications-off-outline" size={21} color={doNotDisturbActive ? C.green : C.violet} /></View><View style={styles.listText}><Text style={styles.listTitle}>Silenciar notificações</Text><Text style={styles.listSub}>{!notificationPolicyAccess ? "A autorização especial é controlada pelo Android" : doNotDisturbActive ? "Não Perturbe ativo enquanto o app está aberto" : "Acesso concedido; silenciamento desativado"}</Text></View><Pressable onPress={() => { void requestNotificationPolicyAccess(); }} style={styles.filterChip}><Text style={styles.filterText}>{!notificationPolicyAccess ? "PERMITIR" : doNotDisturbActive ? "DESATIVAR" : "ATIVAR"}</Text></Pressable></View>
         </> : null}
         <View style={styles.settingCard}><View style={styles.settingIcon}><Ionicons name="hardware-chip-outline" size={21} color={C.violet} /></View><View style={styles.listText}><Text style={styles.listTitle}>Motor de áudio Android</Text><Text style={styles.listSub}>{Platform.OS === "web" ? "Preview: tom via Web Audio; APK próprio exigido para AudioTrack" : engineStatus === "não iniciado" ? "Protótipo AudioTrack · sem SoundFont/Oboe" : engineStatus}</Text></View><Pressable onPress={() => { void playTestTone(); }} style={styles.filterChip}><Text style={styles.filterText}>TESTAR</Text></Pressable></View>
+        {Platform.OS === "android" && <View style={[styles.songSelector, { marginBottom: 10 }]}>
+          <Text style={styles.listTitle}>Pasta da biblioteca e dos backups</Text>
+          <Text style={[styles.listSub, { marginTop: 5 }]}>{externalLibraryDirectory ? "Uma árvore SAF foi autorizada. A busca de SF2/SF3 percorre somente essa pasta e subpastas; o acesso pode ser revogado pelo Android." : "Nenhuma pasta externa selecionada. A sessão permanece salva no armazenamento privado do app."}</Text>
+          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, marginTop: 9 }}>
+            <Pressable onPress={() => { void chooseExternalLibraryDirectory(); }} style={styles.filterChip}><Text style={styles.filterText}>{externalLibraryDirectory ? "ALTERAR PASTA" : "ESCOLHER PASTA"}</Text></Pressable>
+            {externalLibraryDirectory && <Pressable onPress={() => { void restoreExternalSession(); }} style={styles.filterChip}><Text style={styles.filterText}>RESTAURAR BACKUP</Text></Pressable>}
+          </View>
+        </View>}
         {Platform.OS === "android" && <>
           <View style={[styles.songSelector, { marginBottom: 10 }]}>
             <Text style={styles.listTitle}>Buffer de áudio · frames por canal</Text>
@@ -679,7 +760,7 @@ export function TinPlayerApp() {
             <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, marginTop: 10 }}>
               {AUDIO_BUFFER_OPTIONS.map(value => <Pressable key={value} onPress={() => selectAudioBuffer(value)} style={[styles.filterChip, audioBufferFrames === value && styles.filterChipActive]}><Text style={[styles.filterText, audioBufferFrames === value && { color: "white" }]}>{value === 0 ? "Auto" : String(value)}</Text></Pressable>)}
             </View>
-            <Text style={[styles.listSub, { marginTop: 9 }]}>{audioDiagnostics ? `Saída: ${audioDiagnostics.routedDevice} · ${audioDiagnostics.sampleRate} Hz · mínimo ${audioDiagnostics.deviceFramesPerBurst} frames · buffer real ${audioDiagnostics.bufferFrames || "aguardando teste"} · underruns ${audioDiagnostics.underruns}` : "Toque TESTAR para abrir a saída e consultar os valores efetivos."}</Text>
+            <Text style={[styles.listSub, { marginTop: 9 }]}>{audioDiagnostics ? `Saída: ${audioDiagnostics.routedDevice} · ${audioDiagnostics.sampleRate} Hz · burst nativo ${audioDiagnostics.deviceFramesPerBurst} frames · bloco render ${audioDiagnostics.renderFrames} frames (${audioDiagnostics.renderBlockDurationMs.toFixed(1)} ms nominais) · fila ${audioDiagnostics.bufferFrames || "aguardando teste"}/${audioDiagnostics.bufferCapacityFrames} frames (${audioDiagnostics.bufferDurationMs.toFixed(1)} ms nominais) · underruns ${audioDiagnostics.underruns}` : "Toque TESTAR para abrir a saída e consultar os valores efetivos. Durações são nominais; não representam latência acústica total."}</Text>
           </View>
           <View style={styles.settingCard}><View style={styles.settingIcon}><Ionicons name="pulse-outline" size={21} color={C.violet} /></View><View style={styles.listText}><Text style={styles.listTitle}>Entrada MIDI · despacho USB</Text><Text style={styles.listSub}>{midiDispatchDelayMs === null ? "Aguardando mensagem MIDI com timestamp válido" : `${midiDispatchDelayMs.toFixed(1)} ms entre timestamp MIDI e processamento nativo. Não mede a latência acústica total.`}</Text></View></View>
         </>}
